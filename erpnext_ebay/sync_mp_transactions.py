@@ -156,8 +156,9 @@ def archive_transactions(start_date, end_date):
 @frappe.whitelist()
 def sync_mp_transactions(num_days: int | None = None,
                          not_today: bool = True,
-                         start_date=None, end_date=None,
-                         payout_account=None):
+                         start_date: str | datetime.date | None = None,
+                         end_date: str | datetime.date | None = None,
+                         payout_account: str | None = None):
     """Synchronise eBay Managed Payments transactions.
     Create Purchase Invoices that add all fees and charges to
     the eBay Managed Payment account.
@@ -392,8 +393,10 @@ def sync_mp_transactions(num_days: int | None = None,
 
 
 @frappe.whitelist()
-def sync_mp_payouts(num_days=None, start_date=None, end_date=None,
-                    payout_account=None):
+def sync_mp_payouts(num_days: int | None = None,
+                    start_date: str | datetime.date | None = None,
+                    end_date: str | datetime.date | None = None,
+                    payout_account: str | None = None):
     """Synchronise eBay Managed Payments payouts.
     Create Journal Entries for payouts from the eBay Managed Payment account.
     """

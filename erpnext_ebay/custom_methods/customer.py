@@ -4,7 +4,14 @@ from frappe.desk.reportview import build_match_conditions, get_filters_cond
 
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
-def get_customer_list(doctype, txt, searchfield, start, page_len, filters=None):
+def get_customer_list(
+    doctype: str,
+    txt: str,
+    searchfield: str,
+    start: int,
+    page_len: int,
+    filters: str | dict | list | None = None,
+):
     from erpnext.controllers.queries import get_fields
 
     fields = ["name", "customer_name", "customer_group", "territory", "ebay_user_id"]

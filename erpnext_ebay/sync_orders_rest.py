@@ -10,6 +10,7 @@ import operator
 import re
 import sys
 import traceback
+from collections.abc import Callable
 
 from .country_data import lowercase_country_dict
 from iso3166 import countries, countries_by_name
@@ -169,8 +170,10 @@ def debug_msgprint(message, msgprint=None):
 
 
 @frappe.whitelist()
-def sync_orders(num_days=None, sandbox=False, debug_print=MSGPRINT_DEBUG,
-                main_print=MSGPRINT_MAIN, only_order=None):
+def sync_orders(num_days: int | None = None, sandbox: bool = False,
+                debug_print: Callable = MSGPRINT_DEBUG,
+                main_print: Callable = MSGPRINT_MAIN,
+                only_order: str | None = None):
     """
     Pulls the latest orders from eBay. Creates Sales Invoices for sold items.
     If only_order is set to an eBay order ID, all other orders are skipped.

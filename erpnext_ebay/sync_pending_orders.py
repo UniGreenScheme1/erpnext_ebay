@@ -25,7 +25,8 @@ ADDRESS_FIELDS = ('Name', 'Street1', 'Street2', 'CityName',
                   'StateOrProvince', 'PostalCode', 'CountryName')
 
 @frappe.whitelist()
-def sync_pending_orders(site_id=None, num_days=None):
+def sync_pending_orders(site_id: int | None = None,
+                        num_days: int | None = None):
     """
     Pulls the latest orders from eBay. Creates 'eBay Pending Order' for
     incomplete orders (OrderStatus 'Active'). These are orders that

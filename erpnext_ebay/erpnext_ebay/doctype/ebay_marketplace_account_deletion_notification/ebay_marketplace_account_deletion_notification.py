@@ -32,7 +32,7 @@ def fix_public_key(str_key):
 
 
 @frappe.whitelist(allow_guest=True)
-def ebay_adn_endpoint(challenge_code=None, **kwargs):
+def ebay_adn_endpoint(challenge_code: str | None = None, **kwargs):
     """Endpoint for the eBay Marketplace Account Deletion/Closure Notifications
     Either: provides acknowledgment for eBay of the endpoint
     Or:     accepts notifications and creates instances
