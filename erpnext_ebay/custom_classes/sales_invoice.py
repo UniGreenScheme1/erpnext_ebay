@@ -6,6 +6,7 @@ from frappe.contacts.doctype.address.address import address_query
 from frappe.utils import flt
 
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
+from erpnext.accounts.party import render_address
 from erpnext.controllers.taxes_and_totals import calculate_taxes_and_totals
 
 from erpnext_ebay.utils.general_utils import divide_rounded
@@ -30,6 +31,49 @@ class eBaySalesInvoice(SalesInvoice):
 
         self.calculate_commission()
         self.calculate_contribution()
+
+    def set_customer_address(self):
+        """Set the address text fields from their Addresses, as ERPNext
+        does, and also the final destination address text.
+        """
+        super().set_customer_address()
+        final_destination = self.get('final_destination_address_name')
+        if final_destination:
+            self.final_destination_address = render_address(
+                final_destination, check_permissions=False
+            )
+
+    def validate_party_address_and_contact(self):
+        """Validate the party's Addresses and Contact, as ERPNext does, and
+        also the final destination address: it needs a shipping address,
+        must not be the shipping address and must belong to the Customer.
+        """
+        super().validate_party_address_and_contact()
+
+        final_destination = self.get('final_destination_address_name')
+        if not final_destination:
+            return
+        if not self.shipping_address_name:
+            frappe.throw(
+                'A final destination address needs a shipping address.'
+            )
+        if final_destination == self.shipping_address_name:
+            frappe.throw(
+                'The final destination address cannot be the shipping address.'
+            )
+        is_customer_address = frappe.db.exists(
+            'Dynamic Link',
+            {
+                'parenttype': 'Address',
+                'parent': final_destination,
+                'link_doctype': 'Customer',
+                'link_name': self.customer
+            }
+        )
+        if not is_customer_address:
+            frappe.throw(
+                f'Final destination address does not belong to {self.customer}'
+            )
 
 
 ##########################################################
