@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """A drop-in replacement for Sales Invoice."""
 
+import frappe
+from frappe.contacts.doctype.address.address import address_query
 from frappe.utils import flt
 
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
@@ -83,3 +85,36 @@ class CustomCalculateTaxesAndTotals(calculate_taxes_and_totals):
                 item.base_rate = flt(item.base_amount / item.qty, item.precision('base_rate'))
             item.base_net_rate = item.base_rate
             item.base_net_amount = item.base_amount
+
+
+# Whitelisted as a link field search query. Like Frappe's address_query,
+# which it calls, it only returns Addresses the user may read.
+@frappe.whitelist()
+@frappe.validate_and_sanitize_search_inputs
+def final_destination_address_query(
+    doctype: str,
+    txt: str,
+    searchfield: str,
+    start: int,
+    page_len: int,
+    filters: dict
+):
+    """Search Addresses for a Sales Invoice's final destination address.
+
+    As Frappe's address_query, but excluding the shipping address, which
+    cannot also be the final destination address.
+
+    Arguments:
+        doctype: the DocType searched (Address).
+        txt: the search text.
+        searchfield: the field searched.
+        start: the index of the first result.
+        page_len: the maximum number of results.
+        filters: the address_query filters (such as link_doctype and
+            link_name), plus exclude_address, the Address to exclude.
+    """
+    exclude_address = filters.pop('exclude_address', None)
+    addresses = address_query(
+        doctype, txt, searchfield, start, page_len, filters
+    )
+    return [address for address in addresses if address[0] != exclude_address]

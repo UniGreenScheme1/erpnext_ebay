@@ -98,6 +98,64 @@ function monkey_patch_calculate_item_values() {
 
 
 frappe.ui.form.on("Sales Invoice", {
+    setup(frm) {
+        // Only offer Addresses linked to the Customer, other than the
+        // shipping address, as the final destination address; without a
+        // Customer, point the user to it, as ERPNext's address_query does
+        frm.set_query('final_destination_address_name', (doc) => {
+            if (!doc.customer) {
+                frm.scroll_to_field('customer');
+                frappe.show_alert({
+                    message: __('Please set {0} first.', [
+                        __(frappe.meta.get_label(doc.doctype, 'customer', doc.name))
+                    ]),
+                    indicator: 'orange'
+                });
+            }
+            return {
+                query: 'erpnext_ebay.custom_classes.sales_invoice.final_destination_address_query',
+                filters: {
+                    link_doctype: 'Customer',
+                    link_name: doc.customer || '',
+                    exclude_address: doc.shipping_address_name || ''
+                }
+            };
+        });
+    },
+
+    shipping_address_name(frm) {
+        // A final destination address needs a different shipping address
+        const shipping_address = frm.doc.shipping_address_name;
+        const final_destination = frm.doc.final_destination_address_name;
+        if (final_destination && (!shipping_address || final_destination === shipping_address)) {
+            frm.set_value('final_destination_address_name', '');
+        }
+    },
+
+    customer(frm) {
+        // A final destination address belongs to the previous Customer
+        if (frm.doc.final_destination_address_name) {
+            frm.set_value('final_destination_address_name', '');
+        }
+    },
+
+    final_destination_address_name(frm) {
+        // The final destination address cannot be the shipping address
+        const final_destination = frm.doc.final_destination_address_name;
+        if (final_destination && final_destination === frm.doc.shipping_address_name) {
+            frappe.show_alert({
+                message: 'The final destination address cannot be the shipping address.',
+                indicator: 'orange'
+            });
+            frm.set_value('final_destination_address_name', '');
+            return;
+        }
+        // Fill (or clear) the final destination address text
+        erpnext.utils.get_address_display(
+            frm, 'final_destination_address_name', 'final_destination_address'
+        );
+    },
+
     onload(frm) {
         // Monkey-patch calculate_taxes_and_totals and calculate_item_values
         // functions
