@@ -97,6 +97,50 @@ function monkey_patch_calculate_item_values() {
 }
 
 
+// When ERPNext chooses taxes by address (the tax category and the Tax Rule),
+// use a Sales Invoice's final destination address, where there is one, in
+// place of its shipping address. These are global ERPNext utilities, also
+// used by other forms, so they are wrapped once and check the form.
+
+function uses_final_destination(frm) {
+    // Whether this form's taxes go by its final destination address
+    return frm.doctype === 'Sales Invoice' && Boolean(frm.doc.final_destination_address_name);
+}
+
+if (!erpnext.utils._old_set_taxes_from_address) {
+    erpnext.utils._old_set_taxes_from_address = erpnext.utils.set_taxes_from_address;
+    erpnext.utils.set_taxes_from_address = function (
+        frm, triggered_from_field, billing_address_field, shipping_address_field
+    ) {
+        if (uses_final_destination(frm) && shipping_address_field === 'shipping_address_name') {
+            shipping_address_field = 'final_destination_address_name';
+        }
+        return erpnext.utils._old_set_taxes_from_address(
+            frm, triggered_from_field, billing_address_field, shipping_address_field
+        );
+    };
+}
+
+if (!erpnext.utils._old_set_taxes) {
+    erpnext.utils._old_set_taxes = erpnext.utils.set_taxes;
+    erpnext.utils.set_taxes = function (frm, triggered_from_field) {
+        if (!uses_final_destination(frm)) {
+            return erpnext.utils._old_set_taxes(frm, triggered_from_field);
+        }
+        // set_taxes reads frm.doc.shipping_address_name itself, and builds
+        // its request before returning, so the final destination address
+        // is put there only while it runs
+        const shipping_address = frm.doc.shipping_address_name;
+        frm.doc.shipping_address_name = frm.doc.final_destination_address_name;
+        try {
+            return erpnext.utils._old_set_taxes(frm, triggered_from_field);
+        } finally {
+            frm.doc.shipping_address_name = shipping_address;
+        }
+    };
+}
+
+
 frappe.ui.form.on("Sales Invoice", {
     setup(frm) {
         // Only offer Addresses linked to the Customer, other than the
@@ -153,6 +197,11 @@ frappe.ui.form.on("Sales Invoice", {
         // Fill (or clear) the final destination address text
         erpnext.utils.get_address_display(
             frm, 'final_destination_address_name', 'final_destination_address'
+        );
+        // Choose taxes again, as for a change of shipping address; with no
+        // final destination address, they go by the shipping address
+        erpnext.utils.set_taxes_from_address(
+            frm, 'final_destination_address_name', 'customer_address', 'shipping_address_name'
         );
     },
 

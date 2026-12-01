@@ -32,6 +32,41 @@ class eBaySalesInvoice(SalesInvoice):
         self.calculate_commission()
         self.calculate_contribution()
 
+    # Whitelisted, as ERPNext's SalesInvoice.set_missing_values is, for the
+    # desk form; run_doc_method checks read permission on the document first
+    @frappe.whitelist()
+    def set_missing_values(self, for_validate: bool = False):
+        """Set missing values as ERPNext does, but with the final
+        destination address, where there is one, in place of the shipping
+        address for the Customer's details, such as the tax template.
+
+        The Customer's details are set by set_missing_lead_customer_details,
+        which reads the shipping address from shipping_address_name. That
+        method may be replaced by other apps without calling super(), so
+        the final destination address is put in shipping_address_name
+        around this method instead.
+
+        Arguments:
+            for_validate: True if called while validating the document.
+        """
+        final_destination = self.get('final_destination_address_name')
+        if not final_destination:
+            return super().set_missing_values(for_validate)
+
+        shipping_address = self.shipping_address_name
+        shipping_address_text = self.shipping_address
+        self.shipping_address_name = final_destination
+        try:
+            return super().set_missing_values(for_validate)
+        finally:
+            self.shipping_address_name = shipping_address
+            if self.shipping_address != shipping_address_text:
+                # The missing shipping address text was filled in from the
+                # final destination address, so fill it in again
+                self.shipping_address = render_address(
+                    shipping_address, check_permissions=False
+                )
+
     def set_customer_address(self):
         """Set the address text fields from their Addresses, as ERPNext
         does, and also the final destination address text.
