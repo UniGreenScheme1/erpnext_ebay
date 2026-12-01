@@ -392,6 +392,7 @@ def extract_customer(order, sandbox):
     address_line1 = shipping_address.get('address_line1')
     address_line2 = shipping_address.get('address_line2')
     city = shipping_address.get('city')
+    county = shipping_address.get('county')
     state = shipping_address.get('state_or_province')
     postcode = shipping_address.get('postal_code')
     country_code = shipping_address.get('country_code')
@@ -407,7 +408,7 @@ def extract_customer(order, sandbox):
             'eBay Tax address details:',
             f'Postal code: {tax_address.get("postal_code", "None")}',
             f'City: {tax_address.get("city", "None")}',
-            f'State or province: {tax_address.get("start_or_province", "None")}',
+            f'State or province: {tax_address.get("state_or_province", "None")}',
             f'Country: {tax_country}'
         ])
         # If we don't have an address but do have a tax address,
@@ -521,6 +522,7 @@ def extract_customer(order, sandbox):
         "address_line1": address_line1 or '-',
         "address_line2": address_line2,
         "city": city or '-',
+        "county": county,
         "state": state,
         "pincode": postcode,
         "country": db_country,
