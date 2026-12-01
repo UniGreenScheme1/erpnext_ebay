@@ -1119,11 +1119,19 @@ def create_sales_invoice(order_dict, order, listing_site, purchase_site,
             description = '(no item description)'
 
         # Delivery costs in buyer currency
-        shipping_dict = line_item['delivery_cost']['shipping_cost']
-        if line_item['delivery_cost']['import_charges']:
-            raise NotImplementedError('import_charges')
-        if line_item['delivery_cost']['shipping_intermediation_fee']:
-            raise NotImplementedError('shipping_intermediation_fee')
+        delivery_cost = line_item['delivery_cost']
+        shipping_dict = delivery_cost['shipping_cost']
+        # Import charges and shipping intermediation fees are not supported,
+        # but may be supplied with a zero amount
+        for charge_key in ('import_charges', 'shipping_intermediation_fee'):
+            charge_dict = delivery_cost.get(charge_key) or {}
+            charge_amount = float(
+                charge_dict.get('converted_from_value')
+                or charge_dict.get('value')
+                or 0
+            )
+            if charge_amount:
+                raise NotImplementedError(charge_key)
         li_shipping_cost = float(
             shipping_dict['converted_from_value'] or shipping_dict['value']
         )
