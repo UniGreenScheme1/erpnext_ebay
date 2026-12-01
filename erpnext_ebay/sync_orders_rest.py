@@ -14,6 +14,7 @@ from collections.abc import Callable
 
 from .country_data import lowercase_country_dict
 from iso3166 import countries, countries_by_name
+import requests
 
 import frappe
 from frappe.utils import flt
@@ -24,6 +25,9 @@ from erpnext.controllers.sales_and_purchase_return import make_return_doc
 from .ebay_constants import EBAY_MARKETPLACE_IDS, EU_COUNTRIES
 from .ebay_get_requests import ebay_logger
 from .ebay_requests_rest import get_order, get_orders, get_transactions
+from erpnext_ebay.utils.addressing_utils import (
+    repair_split_uk_postcode, sanitize_postcode
+)
 from erpnext_ebay.utils.general_utils import divide_rounded, get_company_acronym
 
 # Option to use eBay shipping address name as customer name.
@@ -295,7 +299,9 @@ def sync_orders(num_days: int | None = None, sandbox: bool = False,
                 # Create/update Customer
                 # TODO FIXME only passing sandbox to work around missing
                 # ship_to
-                cust_details, address_details = extract_customer(order, sandbox)
+                cust_details, address_details = extract_customer(
+                    order, sandbox, msgprint_log
+                )
                 db_cust_name, db_address_name = create_customer(
                     cust_details, address_details, changes, debug_print)
 
@@ -355,16 +361,21 @@ def sync_orders(num_days: int | None = None, sandbox: bool = False,
     return
 
 
-def extract_customer(order, sandbox):
+def extract_customer(order, sandbox, msgprint_log=None):
     """Process an order, and extract limited customer information.
 
     order - a single order entry from the eBay Sell Fulfillment API.
+    sandbox - whether to use the eBay sandbox for any further order lookup.
+    msgprint_log - a list of messages to append warnings to.
 
     Returns a tuple of two dictionaries.
     The first dictionary is ready to create a Customer Doctype entry.
     The second dictionary is ready to create an Address Doctype entry.
     The second dictionary could be replaced by None if there is no address.
     """
+
+    if msgprint_log is None:
+        msgprint_log = []
 
     buyer = order['buyer']
     ebay_user_id = buyer['username']
@@ -392,6 +403,7 @@ def extract_customer(order, sandbox):
     address_line1 = shipping_address.get('address_line1')
     address_line2 = shipping_address.get('address_line2')
     city = shipping_address.get('city')
+    county = shipping_address.get('county')
     state = shipping_address.get('state_or_province')
     postcode = shipping_address.get('postal_code')
     country_code = shipping_address.get('country_code')
@@ -407,7 +419,7 @@ def extract_customer(order, sandbox):
             'eBay Tax address details:',
             f'Postal code: {tax_address.get("postal_code", "None")}',
             f'City: {tax_address.get("city", "None")}',
-            f'State or province: {tax_address.get("start_or_province", "None")}',
+            f'State or province: {tax_address.get("state_or_province", "None")}',
             f'Country: {tax_country}'
         ])
         # If we don't have an address but do have a tax address,
@@ -490,10 +502,24 @@ def extract_customer(order, sandbox):
 
     # Prepare the address dictionary
     ebay_address_id = f'ORDER_{order_id}'
+    unrecognised_postcode = False
     if postcode is not None and db_country == 'United Kingdom':
         try:
             postcode = sanitize_postcode(postcode)
         except ValueError:
+            unrecognised_postcode = True
+
+    if unrecognised_postcode:
+        # The postcode may have been split between the postcode and city
+        # fields; if so, repair the address
+        lookup_error = None
+        try:
+            repaired_address = repair_split_uk_postcode(postcode, city)
+        except requests.RequestException as e:
+            repaired_address = None
+            lookup_error = e
+
+        if not repaired_address:
             # Report the address as supplied by eBay
             address_details = '\n<br>'.join(
                 html.escape(f'{label}: {value}') for label, value in (
@@ -509,10 +535,24 @@ def extract_customer(order, sandbox):
                     ('Country code', shipping_address.get('country_code'))
                 )
             )
-            raise ErpnextEbaySyncError(
+            message = (
                 f'Order {order_id} has an unrecognised UK postcode. '
                 + f'eBay address details:\n<br>{address_details}'
             )
+            if lookup_error:
+                message += '\n<br>' + html.escape(
+                    f'Postcode lookup failed: {lookup_error}'
+                )
+            raise ErpnextEbaySyncError(message) from lookup_error
+
+        postcode, city, repaired_county = repaired_address
+        county = county or repaired_county
+        msgprint_log.append(html.escape(
+            f'Order {order_id}: repaired a UK postcode split between the '
+            + f'postcode and city fields. Postcode: {postcode}, '
+            + f'city: {city or "-"}, county: {county or "-"}'
+        ))
+
     address_dict = {
         "doctype": "Address",
         "ebay_address_id": ebay_address_id,
@@ -521,6 +561,7 @@ def extract_customer(order, sandbox):
         "address_line1": address_line1 or '-',
         "address_line2": address_line2,
         "city": city or '-',
+        "county": county,
         "state": state,
         "pincode": postcode,
         "country": db_country,
@@ -1938,19 +1979,6 @@ def determine_income_accounts(country):
 def is_ebay_evtn(address_fragment):
     """Test if the address fragment provided is an eBay VTN."""
     return address_fragment.startswith('ebay') and len(address_fragment) == 11
-
-
-def sanitize_postcode(in_postcode):
-    """Take a UK postcode and tidy it up (spacing and capitals)."""
-
-    postcode = in_postcode.strip().replace(' ', '').upper()
-    if not (5 <= len(postcode) <= 7):
-        raise ValueError('Unknown postcode type!')
-
-    # A single space always precedes the last three characters of a UK postcode
-    postcode = postcode[:-3] + ' ' + postcode[-3:]
-
-    return postcode
 
 
 def sanitize_country_code(country_code):
