@@ -534,56 +534,11 @@ def extract_shipping_address(order_id, ship_to, address_title,
     # The Fulfillment API does not give an eBay address ID, so use the
     # order ID, prefixed by 'ORDER_'
     ebay_address_id = f'ORDER_{order_id}'
-    unrecognised_postcode = False
     if postcode is not None and db_country == 'United Kingdom':
-        try:
-            postcode = sanitize_postcode(postcode)
-        except ValueError:
-            unrecognised_postcode = True
-
-    if unrecognised_postcode:
-        # The postcode may have been split between the postcode and city
-        # fields; if so, repair the address
-        lookup_error = None
-        try:
-            repaired_address = repair_split_uk_postcode(postcode, city)
-        except requests.RequestException as e:
-            repaired_address = None
-            lookup_error = e
-
-        if not repaired_address:
-            # Report the address as supplied by eBay
-            address_details = '\n<br>'.join(
-                html.escape(f'{label}: {value}') for label, value in (
-                    ('eBay address ID', ebay_address_id),
-                    ('Name', ship_to.get('full_name')),
-                    ('Address line 1', shipping_address.get('address_line1')),
-                    ('Address line 2', shipping_address.get('address_line2')),
-                    ('City', shipping_address.get('city')),
-                    ('County', shipping_address.get('county')),
-                    ('State or province',
-                     shipping_address.get('state_or_province')),
-                    ('Postcode', shipping_address.get('postal_code')),
-                    ('Country code', shipping_address.get('country_code'))
-                )
-            )
-            message = (
-                f'Order {order_id} has an unrecognised UK postcode. '
-                + f'eBay address details:\n<br>{address_details}'
-            )
-            if lookup_error:
-                message += '\n<br>' + html.escape(
-                    f'Postcode lookup failed: {lookup_error}'
-                )
-            raise ErpnextEbaySyncError(message) from lookup_error
-
-        postcode, city, repaired_county = repaired_address
-        county = county or repaired_county
-        msgprint_log.append(html.escape(
-            f'Order {order_id}: repaired a UK postcode split between the '
-            + f'postcode and city fields. Postcode: {postcode}, '
-            + f'city: {city or "-"}, county: {county or "-"}'
-        ))
+        postcode, city, county = check_uk_shipping_postcode(
+            order_id, ebay_address_id, ship_to, postcode, city, county,
+            msgprint_log
+        )
 
     return {
         "doctype": "Address",
@@ -599,6 +554,75 @@ def extract_shipping_address(order_id, ship_to, address_title,
         "country": db_country,
         "phone": phone_number,
         "email_id": email}
+
+
+def check_uk_shipping_postcode(order_id, ebay_address_id, ship_to, postcode,
+                               city, county, msgprint_log):
+    """Return the postcode, city and county of a UK shipping address, with
+    the postcode tidied, or repaired if it was split between the postcode
+    and city fields.
+
+    Arguments:
+        order_id: the eBay order ID.
+        ebay_address_id: the shipping Address's eBay address ID.
+        ship_to: the order's shipping address contact, as eBay supplied it.
+        postcode: the postcode.
+        city: the city.
+        county: the county.
+        msgprint_log: a list of messages to append warnings to.
+
+    Raises ErpnextEbaySyncError if the postcode is not recognised and
+    cannot be repaired.
+    """
+    try:
+        return sanitize_postcode(postcode), city, county
+    except ValueError:
+        pass
+
+    # The postcode may have been split between the postcode and city
+    # fields; if so, repair the address
+    lookup_error = None
+    try:
+        repaired_address = repair_split_uk_postcode(postcode, city)
+    except requests.RequestException as e:
+        repaired_address = None
+        lookup_error = e
+
+    if not repaired_address:
+        # Report the address as supplied by eBay
+        shipping_address = ship_to.get('contact_address') or {}
+        address_details = '\n<br>'.join(
+            html.escape(f'{label}: {value}') for label, value in (
+                ('eBay address ID', ebay_address_id),
+                ('Name', ship_to.get('full_name')),
+                ('Address line 1', shipping_address.get('address_line1')),
+                ('Address line 2', shipping_address.get('address_line2')),
+                ('City', shipping_address.get('city')),
+                ('County', shipping_address.get('county')),
+                ('State or province',
+                 shipping_address.get('state_or_province')),
+                ('Postcode', shipping_address.get('postal_code')),
+                ('Country code', shipping_address.get('country_code'))
+            )
+        )
+        message = (
+            f'Order {order_id} has an unrecognised UK postcode. '
+            + f'eBay address details:\n<br>{address_details}'
+        )
+        if lookup_error:
+            message += '\n<br>' + html.escape(
+                f'Postcode lookup failed: {lookup_error}'
+            )
+        raise ErpnextEbaySyncError(message) from lookup_error
+
+    postcode, city, repaired_county = repaired_address
+    county = county or repaired_county
+    msgprint_log.append(html.escape(
+        f'Order {order_id}: repaired a UK postcode split between the '
+        + f'postcode and city fields. Postcode: {postcode}, '
+        + f'city: {city or "-"}, county: {county or "-"}'
+    ))
+    return postcode, city, county
 
 
 def extract_final_destination(order_id, final_destination, ship_to,
