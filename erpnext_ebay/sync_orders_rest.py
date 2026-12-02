@@ -30,10 +30,6 @@ from erpnext_ebay.utils.addressing_utils import (
 )
 from erpnext_ebay.utils.general_utils import divide_rounded, get_company_acronym
 
-# Option to use eBay shipping address name as customer name.
-# eBay does not normally provide buyer name.
-assume_shipping_name_is_ebay_name = True
-
 # Output function (or None) for debugging messages (in addition
 # to erpnext_ebay logger)
 MSGPRINT_DEBUG = lambda *args: None
@@ -467,19 +463,12 @@ def extract_customer(order, sandbox, msgprint_log=None):
     if db_country == 'Norway' and address_line2 == 'VOEC NO:2024926 Code:Paid':
         address_line2 = ''
 
-    # Tidy up full name, if entirely lower/upper case and not
-    # a single word
-    if not shipping_name:
-        # Skip if there is no shipping name
-        pass
-    elif ((shipping_name.islower() or shipping_name.isupper()) and
-            ' ' in shipping_name):
-        shipping_name = shipping_name.title()
-
-    if assume_shipping_name_is_ebay_name:
-        customer_name = shipping_name or ebay_user_id
-    else:
-        customer_name = ebay_user_id
+    # The Customer is the buyer's eBay account, so is named after the
+    # account holder; the Address is titled with this order's recipient
+    shipping_name = tidy_name(shipping_name)
+    registration = buyer.get('buyer_registration_address') or {}
+    registration_name = tidy_name(registration.get('full_name'))
+    customer_name = registration_name or shipping_name or ebay_user_id
 
     customer_dict = {
         "doctype": "Customer",
@@ -1982,6 +1971,18 @@ def determine_income_accounts(country):
         f'Shipping Non-EU (Sales) - {company_acronym}',
         f'Sales Tax Non-EU - {company_acronym}'
     )
+
+
+def tidy_name(name):
+    """Return a name in title case if it has more than one word, all in
+    lower case or all in upper case; otherwise return it unchanged.
+
+    Arguments:
+        name: the name, or None.
+    """
+    if name and (name.islower() or name.isupper()) and ' ' in name:
+        return name.title()
+    return name
 
 
 def is_ebay_evtn(address_fragment):
