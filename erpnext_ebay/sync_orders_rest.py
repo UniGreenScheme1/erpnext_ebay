@@ -370,9 +370,11 @@ def sync_orders(num_days: int | None = None, sandbox: bool = False,
 def extract_customer(order, sandbox, msgprint_log=None):
     """Process an order, and extract limited customer information.
 
-    order - a single order entry from the eBay Sell Fulfillment API.
-    sandbox - whether to use the eBay sandbox for any further order lookup.
-    msgprint_log - a list of messages to append warnings to.
+    Arguments:
+        order: a single order entry from the eBay Sell Fulfillment API.
+        sandbox: whether to use the eBay sandbox for any further order
+            lookup.
+        msgprint_log: a list of messages to append warnings to.
 
     Returns a tuple of three dictionaries.
     The first dictionary is ready to create a Customer Doctype entry.
@@ -409,7 +411,6 @@ def extract_customer(order, sandbox, msgprint_log=None):
     else:
         ship_to = {}
         final_destination = None
-    shipping_address = ship_to.get('contact_address') or {}
 
     # An eBay International Shipping order is shipped to an eBay hub, and its
     # country (for taxes and territory) is that of its final destination
@@ -419,19 +420,6 @@ def extract_customer(order, sandbox, msgprint_log=None):
             f'Order {order_id} uses eBay International Shipping but has no '
             + 'final destination address'
         )
-
-    shipping_name = ship_to.get('full_name')
-    address_line1 = shipping_address.get('address_line1')
-    address_line2 = shipping_address.get('address_line2')
-    city = shipping_address.get('city')
-    county = shipping_address.get('county')
-    state = shipping_address.get('state_or_province')
-    postcode = shipping_address.get('postal_code')
-    country_code = shipping_address.get('country_code')
-
-    email = ship_to.get('email')
-    primary_phone = ship_to.get('primary_phone') or {}
-    phone_number = primary_phone.get('phone_number')
 
     tax_address = buyer.get('tax_address')
     if tax_address:
@@ -443,16 +431,12 @@ def extract_customer(order, sandbox, msgprint_log=None):
             f'State or province: {tax_address.get("state_or_province", "None")}',
             f'Country: {tax_country}'
         ])
-        # If we don't have an address but do have a tax address,
-        # set the country
-        if not country_code:
-            country_code = tax_address.get('country_code')
     else:
         customer_details = None
 
-    # Country is mandatory for Customre, so fall back to UK
-    if not country_code:
-        country_code = 'GB'
+    # If the shipping address has no country, fall back to the tax
+    # address's country, and then to the UK, as the Address needs one
+    fallback_country_code = (tax_address or {}).get('country_code') or 'GB'
 
     tax_identifier = buyer.get('tax_identifier')
     if tax_identifier:
@@ -464,6 +448,76 @@ def extract_customer(order, sandbox, msgprint_log=None):
         tax_id = ' '.join(x for x in tax_details if x)
     else:
         tax_id = None
+
+    # The Customer is the buyer's eBay account, so is named after the
+    # account holder; the Address is titled with this order's recipient
+    shipping_name = tidy_name(ship_to.get('full_name'))
+    registration = buyer.get('buyer_registration_address') or {}
+    registration_name = tidy_name(registration.get('full_name'))
+    customer_name = registration_name or shipping_name or ebay_user_id
+
+    address_dict = extract_shipping_address(
+        order_id, ship_to, shipping_name or ebay_user_id,
+        fallback_country_code, msgprint_log
+    )
+
+    if final_destination:
+        final_destination_dict = extract_final_destination(
+            order_id, final_destination, ship_to, customer_name
+        )
+        territory_country = final_destination_dict['country']
+    else:
+        final_destination_dict = None
+        territory_country = address_dict['country']
+
+    customer_dict = {
+        "doctype": "Customer",
+        "customer_name": customer_name,
+        "ebay_user_id": ebay_user_id,
+        "tax_id": tax_id,
+        "customer_group": "Individual",
+        "territory": determine_territory(territory_country),
+        "customer_details": customer_details,
+        "customer_type": "Individual"}
+
+    return customer_dict, address_dict, final_destination_dict
+
+
+def extract_shipping_address(order_id, ship_to, address_title,
+                             fallback_country_code, msgprint_log):
+    """Return a dictionary ready to create the shipping Address Doctype
+    entry of an order.
+
+    Removes eBay's eVTN, and a Norwegian VAT declaration, from the address
+    lines. Repairs a UK postcode split between the postcode and city
+    fields.
+
+    Arguments:
+        order_id: the eBay order ID.
+        ship_to: the order's shipping address contact.
+        address_title: the title of the Address.
+        fallback_country_code: the country code to use if the shipping
+            address has none.
+        msgprint_log: a list of messages to append warnings to.
+
+    Raises ErpnextEbaySyncError if the shipping address has a UK postcode
+    that is not recognised and cannot be repaired.
+    """
+    shipping_address = ship_to.get('contact_address') or {}
+
+    address_line1 = shipping_address.get('address_line1')
+    address_line2 = shipping_address.get('address_line2')
+    city = shipping_address.get('city')
+    county = shipping_address.get('county')
+    state = shipping_address.get('state_or_province')
+    postcode = shipping_address.get('postal_code')
+    country_code = (
+        shipping_address.get('country_code') or fallback_country_code
+    )
+
+    email = ship_to.get('email')
+    primary_phone = ship_to.get('primary_phone') or {}
+    phone_number = primary_phone.get('phone_number')
 
     # Find the system name for the country_name
     db_country = sanitize_country_code(country_code)
@@ -487,32 +541,6 @@ def extract_customer(order, sandbox, msgprint_log=None):
     # Strip out Norwegian VAT declaration, if present
     if db_country == 'Norway' and address_line2 == 'VOEC NO:2024926 Code:Paid':
         address_line2 = ''
-
-    # The Customer is the buyer's eBay account, so is named after the
-    # account holder; the Address is titled with this order's recipient
-    shipping_name = tidy_name(shipping_name)
-    registration = buyer.get('buyer_registration_address') or {}
-    registration_name = tidy_name(registration.get('full_name'))
-    customer_name = registration_name or shipping_name or ebay_user_id
-
-    if final_destination:
-        final_destination_dict = extract_final_destination(
-            order_id, final_destination, ship_to, customer_name
-        )
-        territory_country = final_destination_dict['country']
-    else:
-        final_destination_dict = None
-        territory_country = db_country
-
-    customer_dict = {
-        "doctype": "Customer",
-        "customer_name": customer_name,
-        "ebay_user_id": ebay_user_id,
-        "tax_id": tax_id,
-        "customer_group": "Individual",
-        "territory": determine_territory(territory_country),
-        "customer_details": customer_details,
-        "customer_type": "Individual"}
 
     # Rest of the information
     if not address_line1 and address_line2:
@@ -576,10 +604,10 @@ def extract_customer(order, sandbox, msgprint_log=None):
             + f'city: {city or "-"}, county: {county or "-"}'
         ))
 
-    address_dict = {
+    return {
         "doctype": "Address",
         "ebay_address_id": ebay_address_id,
-        "address_title": shipping_name or ebay_user_id,
+        "address_title": address_title,
         "address_type": "Shipping",
         "address_line1": address_line1 or '-',
         "address_line2": address_line2,
@@ -590,8 +618,6 @@ def extract_customer(order, sandbox, msgprint_log=None):
         "country": db_country,
         "phone": phone_number,
         "email_id": email}
-
-    return customer_dict, address_dict, final_destination_dict
 
 
 def extract_final_destination(order_id, final_destination, ship_to,
