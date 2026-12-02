@@ -326,7 +326,7 @@ class TestAddressingUtils(unittest.TestCase):
                     'town': 'Testford', 'county': 'Exampleshire'
                 })
             )
-            customer_dict, address_dict = extract_customer(
+            customer_dict, address_dict, _ = extract_customer(
                 make_order('AB1', '2CD'), False, msgprint_log
             )
 
@@ -344,7 +344,7 @@ class TestAddressingUtils(unittest.TestCase):
                     'town': 'Testford', 'county': 'Exampleshire'
                 })
             )
-            customer_dict, address_dict = extract_customer(
+            customer_dict, address_dict, _ = extract_customer(
                 make_order('AB1', '2CD', county='Sampleshire'), False
             )
 
@@ -357,7 +357,7 @@ class TestAddressingUtils(unittest.TestCase):
                 postcodes_io_response('AB1 2CD'),
                 nominatim_response({})
             )
-            customer_dict, address_dict = extract_customer(
+            customer_dict, address_dict, _ = extract_customer(
                 make_order('AB1', '2CD'), False
             )
 

@@ -138,6 +138,10 @@ TAX_DESCRIPTION = {
     'NOR_VAT': 'Norwegian VAT'
 }
 
+# Hub names that eBay International Shipping puts before 'C/O' in the
+# shipping address name, ahead of the recipient (upper case)
+EBAY_HUB_CARE_OF_NAMES = {'EISEMA', 'EIS', 'EBAY HUB'}
+
 # Fee type for (non-refundable) fee type
 EBAY_FIXED_FEE = 'FINAL_VALUE_FEE_FIXED_PER_ORDER'
 
@@ -295,15 +299,21 @@ def sync_orders(num_days: int | None = None, sandbox: bool = False,
                 # Create/update Customer
                 # TODO FIXME only passing sandbox to work around missing
                 # ship_to
-                cust_details, address_details = extract_customer(
-                    order, sandbox, msgprint_log
+                cust_details, address_details, final_destination_details = (
+                    extract_customer(order, sandbox, msgprint_log)
                 )
-                db_cust_name, db_address_name = create_customer(
-                    cust_details, address_details, changes, debug_print)
+                db_cust_name, db_address_name, db_final_destination_name = (
+                    create_customer(
+                        cust_details, address_details,
+                        final_destination_details, changes, debug_print
+                    )
+                )
 
                 # Create/update eBay Order
                 order_details, payment_status = extract_order_info(
-                    order, db_cust_name, db_address_name, changes)
+                    order, db_cust_name, db_address_name,
+                    db_final_destination_name, changes
+                )
                 create_ebay_order(order_details, payment_status,
                                   changes, debug_print)
 
@@ -364,10 +374,14 @@ def extract_customer(order, sandbox, msgprint_log=None):
     sandbox - whether to use the eBay sandbox for any further order lookup.
     msgprint_log - a list of messages to append warnings to.
 
-    Returns a tuple of two dictionaries.
+    Returns a tuple of three dictionaries.
     The first dictionary is ready to create a Customer Doctype entry.
-    The second dictionary is ready to create an Address Doctype entry.
-    The second dictionary could be replaced by None if there is no address.
+    The second dictionary is ready to create the shipping Address Doctype
+    entry.
+    The third dictionary is ready to create the final destination Address
+    Doctype entry, or is None if the order has no final destination (as
+    when the shipping address is that of an eBay International Shipping
+    hub).
     """
 
     if msgprint_log is None:
@@ -391,9 +405,20 @@ def extract_customer(order, sandbox, msgprint_log=None):
                 .get('ship_to') or {}
             )
             fulfillments[0]['shipping_step']['ship_to'] = ship_to
+        final_destination = fulfillments[0].get('final_destination_address')
     else:
         ship_to = {}
+        final_destination = None
     shipping_address = ship_to.get('contact_address') or {}
+
+    # An eBay International Shipping order is shipped to an eBay hub, and its
+    # country (for taxes and territory) is that of its final destination
+    program = order.get('program') or {}
+    if program.get('ebay_international_shipping') and not final_destination:
+        raise ErpnextEbaySyncError(
+            f'Order {order_id} uses eBay International Shipping but has no '
+            + 'final destination address'
+        )
 
     shipping_name = ship_to.get('full_name')
     address_line1 = shipping_address.get('address_line1')
@@ -470,13 +495,22 @@ def extract_customer(order, sandbox, msgprint_log=None):
     registration_name = tidy_name(registration.get('full_name'))
     customer_name = registration_name or shipping_name or ebay_user_id
 
+    if final_destination:
+        final_destination_dict = extract_final_destination(
+            order_id, final_destination, ship_to, customer_name
+        )
+        territory_country = final_destination_dict['country']
+    else:
+        final_destination_dict = None
+        territory_country = db_country
+
     customer_dict = {
         "doctype": "Customer",
         "customer_name": customer_name,
         "ebay_user_id": ebay_user_id,
         "tax_id": tax_id,
         "customer_group": "Individual",
-        "territory": determine_territory(db_country),
+        "territory": determine_territory(territory_country),
         "customer_details": customer_details,
         "customer_type": "Individual"}
 
@@ -557,18 +591,99 @@ def extract_customer(order, sandbox, msgprint_log=None):
         "phone": phone_number,
         "email_id": email}
 
-    return customer_dict, address_dict
+    return customer_dict, address_dict, final_destination_dict
 
 
-def create_customer(customer_dict, address_dict, changes=None, print_func=None):
-    """Process an order and add the customer; add customer address.
+def extract_final_destination(order_id, final_destination, ship_to,
+                              customer_name):
+    """Return a dictionary ready to create the final destination Address
+    Doctype entry of an order shipped to an eBay hub, such as an eBay
+    International Shipping order.
+
+    eBay's final destination address has no name, phone or email, unlike
+    the shipping address contact (ship_to). The Address is titled with the
+    recipient named in a 'C/O' shipping address name, and takes the buyer's
+    eBay email from the shipping address. It has no phone, as the shipping
+    address phone is the hub's.
+
+    Arguments:
+        order_id: the eBay order ID.
+        final_destination: the order's final destination address.
+        ship_to: the order's shipping address contact.
+        customer_name: the Customer's name, the title if the shipping
+            address name has no 'C/O'.
+    """
+    country_code = final_destination.get('country_code')
+    db_country = sanitize_country_code(country_code)
+    if not db_country:
+        raise ErpnextEbaySyncError(
+            f'Order {order_id} has a final destination address with an '
+            + f'unrecognised country code: {country_code}'
+        )
+
+    postcode = final_destination.get('postal_code')
+    if postcode and db_country == 'United Kingdom':
+        try:
+            postcode = sanitize_postcode(postcode)
+        except ValueError:
+            # Keep the postcode as eBay supplied it; parcels are labelled
+            # with the shipping address, not the final destination
+            pass
+
+    address_line1 = final_destination.get('address_line1')
+    address_line2 = final_destination.get('address_line2')
+    if not address_line1 and address_line2:
+        # If first address line is empty, but the second is not,
+        # bump into the first address line (which must not be empty)
+        address_line1, address_line2 = address_line2, ''
+
+    recipient = None
+    names = re.split(
+        r'(?:^|\s+)C/O\s+', (ship_to.get('full_name') or '').strip(),
+        maxsplit=1, flags=re.IGNORECASE
+    )
+    if len(names) == 2:
+        # A 'C/O' name is 'recipient C/O host', except that eBay
+        # International Shipping hub names put the hub first (such as
+        # 'EISEMA C/O recipient'), and some might have no host (just 'C/O
+        # recipient'). Tidy spaces, and trim separating punctuation (as in
+        # 'recipient, C/O host').
+        first, second = (
+            ' '.join(name.split()).strip(' ,;:-') for name in names
+        )
+        is_hub_first = not first or first.upper() in EBAY_HUB_CARE_OF_NAMES
+        recipient = second if is_hub_first else first
+    address_title = tidy_name(recipient) or customer_name
+
+    return {
+        "doctype": "Address",
+        "ebay_address_id": f'ORDER_{order_id}_FINAL_DESTINATION',
+        "address_title": address_title,
+        "address_type": "Shipping",
+        "address_line1": address_line1 or '-',
+        "address_line2": address_line2,
+        "city": final_destination.get('city') or '-',
+        "county": final_destination.get('county'),
+        "state": final_destination.get('state_or_province'),
+        "pincode": postcode,
+        "country": db_country,
+        "email_id": ship_to.get('email')
+    }
+
+
+def create_customer(customer_dict, address_dict, final_destination_dict=None,
+                    changes=None, print_func=None):
+    """Process an order and add the customer; add customer addresses.
     Does not duplicate entries where possible.
 
     customer_dict - A dictionary ready to create a Customer doctype.
-    address_dict - A dictionary ready to create an Address doctype.
+    address_dict - A dictionary ready to create the shipping Address doctype.
+    final_destination_dict - A dictionary ready to create the final
+        destination Address doctype, or None.
     changes - A sync log list to append to.
 
-    Returns the db name of the customer and address.
+    Returns the db name of the customer, the shipping address and the
+    final destination address (None if there is none).
     """
 
     if changes is None:
@@ -619,11 +734,22 @@ def create_customer(customer_dict, address_dict, changes=None, print_func=None):
     db_address_name, address_changed = create_customer_address(
         address_dict, db_cust_name, changes
     )
+    if final_destination_dict:
+        db_final_destination_name, final_destination_changed = (
+            create_customer_address(
+                final_destination_dict, db_cust_name, changes
+            )
+        )
+    else:
+        db_final_destination_name = None
+        final_destination_changed = False
 
-    if address_changed:
-        # Update the customer territory, if required
+    if address_changed or final_destination_changed:
+        # Update the customer territory, if required, from the country the
+        # order is finally delivered to
+        territory_address = db_final_destination_name or db_address_name
         territory = determine_territory(
-            frappe.db.get_value('Address', db_address_name, 'country')
+            frappe.db.get_value('Address', territory_address, 'country')
         )
         db_territory = frappe.db.get_value(
             'Customer', db_cust_name, 'territory'
@@ -636,7 +762,7 @@ def create_customer(customer_dict, address_dict, changes=None, print_func=None):
     if updated_db:
         frappe.db.commit()
 
-    return db_cust_name, db_address_name
+    return db_cust_name, db_address_name, db_final_destination_name
 
 
 def create_customer_address(address_dict, db_cust_name, changes):
@@ -726,11 +852,14 @@ def create_customer_address(address_dict, db_cust_name, changes):
     return address_doc.name, True
 
 
-def extract_order_info(order, db_cust_name, db_address_name, changes=None):
+def extract_order_info(order, db_cust_name, db_address_name,
+                       db_final_destination_name=None, changes=None):
     """Process an order, and extract limited transaction information.
     order - a single order entry from the eBay Fulfillment API.
     db_cust_name - Customer document name
     db_address_name - Address document name
+    db_final_destination_name - final destination Address document name,
+        or None if the order has no final destination
     changes - A sync log list to append to.
     Returns dictionary for eBay order entries, and the order payment status."""
 
@@ -750,7 +879,8 @@ def extract_order_info(order, db_cust_name, db_address_name, changes=None):
                   "ebay_user_id": ebay_user_id,
                   "customer": db_cust_name,
                   "customer_name": customer_name,
-                  "address": db_address_name}
+                  "address": db_address_name,
+                  "final_destination_address": db_final_destination_name}
 
     payment_status = order['order_payment_status']
 
@@ -830,7 +960,22 @@ def create_ebay_order(order_dict, payment_status, changes, print_func):
 def create_sales_invoice(order_dict, order, listing_site, purchase_site,
                          trans_by_order, changes, print_func):
     """
-    Create a Sales Invoice from the eBay order.
+    Create a Sales Invoice from the eBay order, unless the order is not
+    paid or already has a Sales Invoice.
+
+    order_dict - the eBay Order dictionary from extract_order_info, which
+        names the Customer, the shipping Address and, if the order is
+        shipped to an eBay hub, the final destination Address; the order's
+        country (for taxes, income accounts and territory) is then that of
+        the final destination.
+    order - a single order entry from the eBay Fulfillment API.
+    listing_site - the eBay site the order's items were listed on.
+    purchase_site - the eBay site the order's items were bought on.
+    trans_by_order - eBay Finances API transactions, by eBay order ID.
+    changes - a sync log list to append to.
+    print_func - the function to print debug messages with.
+
+    Returns None.
     """
     updated_db = False
 
@@ -842,6 +987,7 @@ def create_sales_invoice(order_dict, order, listing_site, purchase_site,
     ebay_user_id = order_dict['ebay_user_id']
     db_cust_name = order_dict['customer']
     db_address_name = order_dict['address']
+    db_final_destination_name = order_dict['final_destination_address']
 
     # Get from existing linked sales invoice
     sinv_fields = db_get_ebay_doc(
@@ -899,8 +1045,9 @@ def create_sales_invoice(order_dict, order, listing_site, purchase_site,
         buyer_checkout_message = html.escape(buyer_checkout_message,
                                              quote=False)
 
-    # Find the VAT rate
-    country = frappe.db.get_value('Address', order_dict['address'], 'country')
+    # Find the VAT rate, for the country the order is finally delivered to
+    country_address = db_final_destination_name or db_address_name
+    country = frappe.db.get_value('Address', country_address, 'country')
     if country is None:
         raise ErpnextEbaySyncError(
             f'No country for this order for user {ebay_user_id}!')
@@ -1390,6 +1537,7 @@ def create_sales_invoice(order_dict, order, listing_site, purchase_site,
         "customer": db_cust_name,
         "territory": territory,
         "shipping_address_name": db_address_name,
+        "final_destination_address_name": db_final_destination_name,
         "ebay_order_id": ebay_order_id,
         "ebay_site_id": listing_site,
         "ebay_purchase_site_id": purchase_site,
