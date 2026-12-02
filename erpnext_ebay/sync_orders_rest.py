@@ -699,15 +699,18 @@ def create_customer_address(address_dict, db_cust_name, changes):
         'link_doctype': 'Customer',
         'link_name': db_cust_name}]
     address_doc = frappe.get_doc(address_dict)
-    # Frappe automatically generates a name from the address title and
-    # address type, and adds a suffix if this already exists. Unfortunately,
-    # this breaks if there are special characters, such as apostrophes,
-    # in the address title, so let's just do it ourselves...
+    # Name the address '<address title>-<address type>', with a numbered
+    # suffix if that name exists. Frappe's own naming builds the suffix with
+    # a naming series, which drops full stops from the address title (and
+    # can replace some words with dates or field values), so name it here.
+    # Frappe does not allow '<' or '>' in names, and would sanitise them as
+    # HTML after the duplicate checks below, so replace them with
+    # underscores.
     address_prefix = (
         frappe.utils.cstr(address_doc.address_title).strip()
         + "-"
         + frappe.utils.cstr(address_doc.address_type).strip()
-    )
+    ).replace('<', '_').replace('>', '_')
     address_name = address_prefix
     if frappe.db.exists('Address', address_name):
         for suffix in range(1, maximum_address_duplicates+1):

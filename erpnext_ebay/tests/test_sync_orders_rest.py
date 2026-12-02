@@ -2,11 +2,21 @@
 
 Orders are minimal, invented eBay Sell Fulfillment API orders; no test
 makes an eBay request. Names and addresses are invented.
+
+create_customer commits, so its tests delete the Customer and Addresses
+they make, before and after each test.
 """
 
 import unittest
 
-from erpnext_ebay.sync_orders_rest import extract_customer
+import frappe
+
+from erpnext_ebay.sync_orders_rest import create_customer, extract_customer
+
+ORDER_ID = '00-00000-00000'
+EBAY_USER_ID = 'test_sync_buyer'
+CUSTOMER_GROUP = 'Individual'
+TERRITORIES = ('United Kingdom',)
 
 
 def make_order(recipient_name='Sam Recipient', registration_name=None):
@@ -18,7 +28,7 @@ def make_order(recipient_name='Sam Recipient', registration_name=None):
         registration_name: the full name of the buyer's registration
             address; without one, the order has no registration address.
     """
-    buyer = {'username': 'test_buyer'}
+    buyer = {'username': EBAY_USER_ID}
     if registration_name is not None:
         buyer['buyer_registration_address'] = {
             'full_name': registration_name,
@@ -30,7 +40,7 @@ def make_order(recipient_name='Sam Recipient', registration_name=None):
             }
         }
     return {
-        'order_id': '00-00000-00000',
+        'order_id': ORDER_ID,
         'buyer': buyer,
         'fulfillment_start_instructions': [{
             'shipping_step': {
@@ -51,8 +61,8 @@ def make_order(recipient_name='Sam Recipient', registration_name=None):
     }
 
 
-class TestSyncOrdersRest(unittest.TestCase):
-    """Tests for the eBay order sync."""
+class TestExtractCustomer(unittest.TestCase):
+    """Tests for extracting the Customer and Address of an order."""
 
     ##########################
     # extract_customer tests #
@@ -86,5 +96,73 @@ class TestSyncOrdersRest(unittest.TestCase):
             make_order(None, None), False
         )
 
-        self.assertEqual(customer_dict['customer_name'], 'test_buyer')
-        self.assertEqual(address_dict['address_title'], 'test_buyer')
+        self.assertEqual(customer_dict['customer_name'], EBAY_USER_ID)
+        self.assertEqual(address_dict['address_title'], EBAY_USER_ID)
+
+
+class TestCreateCustomer(unittest.TestCase):
+    """Tests for adding the Customer and Address of an order."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Create the Customer Group and Territories the sync uses, if the
+        site does not have them.
+        """
+        super().setUpClass()
+        if not frappe.db.exists('Customer Group', CUSTOMER_GROUP):
+            frappe.get_doc({
+                'doctype': 'Customer Group',
+                'customer_group_name': CUSTOMER_GROUP,
+                'parent_customer_group': 'All Customer Groups'
+            }).insert()
+        for territory in TERRITORIES:
+            if not frappe.db.exists('Territory', territory):
+                frappe.get_doc({
+                    'doctype': 'Territory',
+                    'territory_name': territory,
+                    'parent_territory': 'All Territories'
+                }).insert()
+        frappe.db.commit()  # create_customer commits, so no rollback
+
+    def setUp(self):
+        self.delete_test_records()
+        self.addCleanup(self.delete_test_records)
+
+    @staticmethod
+    def delete_test_records():
+        """Delete the test Customer and its Addresses, and commit."""
+        address_names = frappe.get_all(
+            'Address',
+            filters={'ebay_address_id': ['like', f'ORDER_{ORDER_ID}%']},
+            pluck='name'
+        )
+        for address_name in address_names:
+            frappe.delete_doc('Address', address_name, force=True)
+        customer_names = frappe.get_all(
+            'Customer', filters={'ebay_user_id': EBAY_USER_ID}, pluck='name'
+        )
+        for customer_name in customer_names:
+            frappe.delete_doc('Customer', customer_name, force=True)
+        frappe.db.commit()  # Undo create_customer's commits
+
+    def create_customer_for(self, order):
+        """Extract and add the Customer and Address of an order, and
+        return the names create_customer returns.
+
+        Arguments:
+            order: the eBay order.
+        """
+        customer_dict, address_dict = extract_customer(order, False)
+        return create_customer(customer_dict, address_dict)
+
+    #########################
+    # create_customer tests #
+    #########################
+
+    def test_101_angle_brackets_replaced_in_address_name(self):
+        customer, shipping_address = (
+            self.create_customer_for(make_order('Sam <Test>', 'Jo Test'))
+        )
+
+        self.assertEqual(shipping_address, 'Sam _Test_-Shipping')
+        self.assertTrue(frappe.db.exists('Address', shipping_address))
