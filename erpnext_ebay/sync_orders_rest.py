@@ -871,7 +871,7 @@ def create_sales_invoice(order_dict, order, listing_site, purchase_site,
     # No linked sales invoice - check for old unlinked sales invoice
     test_title = db_cust_name + "-" + ebay_order_id
     query = frappe.get_all("Sales Invoice", filters={"title": test_title})
-    if len(query) > 2:
+    if len(query) > 1:
         raise ErpnextEbaySyncError(
             f"Multiple Sales Invoices with title {test_title}!")
     if len(query) == 1:
