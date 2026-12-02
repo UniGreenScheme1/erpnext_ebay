@@ -579,10 +579,9 @@ def create_customer(customer_dict, address_dict, changes=None, print_func=None):
     # Test if the customer already exists
     db_cust_name = None
     ebay_user_id = customer_dict['ebay_user_id']
-    ebay_address_id = address_dict['ebay_address_id']
 
     cust_fields = db_get_ebay_doc(
-        "Customer", ebay_user_id, fields=["name", "customer_name", "territory"],
+        "Customer", ebay_user_id, fields=["name", "customer_name"],
         log=changes, none_ok=True)
 
     if cust_fields is None:
@@ -617,89 +616,19 @@ def create_customer(customer_dict, address_dict, changes=None, print_func=None):
                         "address": None,
                         "ebay_order": None})
 
-    # Get name of existing address, if one exists
-    db_address_name = None
-    address_fields = db_get_ebay_doc(
-        "Address", ebay_address_id, fields=["name"],
-        log=changes, none_ok=True)
-    if address_fields:
-        db_address_name = address_fields.get('name')
+    db_address_name, address_changed = create_customer_address(
+        address_dict, db_cust_name, changes
+    )
 
-    # Test if there is already an identical address without the AddressID
-    if not db_address_name:
-        keys = ('address_title', 'address_line1', 'address_line2',
-                'city', 'pincode')
-        filters = {}
-        for key in keys:
-            filters[key] = address_dict[key] or ''
-
-        address_queries = frappe.db.get_all(
-            "Address",
-            fields=["name"],
-            filters=filters)
-
-        if len(address_queries) >= 1:
-            # We have found a matching address; add eBay AddressID
-            db_address_name = address_queries[0].name
-            address_doc = frappe.get_doc("Address", db_address_name)
-            for link in address_doc.links:
-                if (link.link_doctype == 'Customer'
-                        and link.link_name == db_cust_name):
-                    # A dynamic link to the customer exists
-                    break
-            else:
-                # There was no link; add one
-                link_doc = address_doc.append('links')
-                link_doc.link_doctype = 'Customer'
-                link_doc.link_name = db_cust_name
-            try:
-                address_doc.save()
-            except Exception as e:
-                raise ErpnextEbaySyncError(
-                    f'Failed to update existing address:\n'
-                    + f'{address_doc.as_dict()}'
-                ) from e
-            updated_db = True
-            # Update the customer territory, if required
-            if cust_fields:
-                territory = determine_territory(address_doc.country)
-                if territory != cust_fields['territory']:
-                    frappe.set_value('Customer', db_cust_name,
-                                     'territory', territory)
-
-    # Add address if required
-    if not db_address_name:
-        # Add link
-        address_dict['links'] = [{
-            'link_doctype': 'Customer',
-            'link_name': db_cust_name}]
-        address_doc = frappe.get_doc(address_dict)
-        # Frappe automatically generates a name from the address title and
-        # address type, and adds a suffix if this already exists. Unfortunately,
-        # this breaks if there are special characters, such as apostrophes,
-        # in the address title, so let's just do it ourselves...
-        address_prefix = (
-            frappe.utils.cstr(address_doc.address_title).strip()
-            + "-"
-            + frappe.utils.cstr(address_doc.address_type).strip()
-        )
-        address_name = address_prefix
-        if frappe.db.exists('Address', address_name):
-            for suffix in range(1, maximum_address_duplicates+1):
-                address_name = f'{address_prefix}-{suffix}'
-                if not frappe.db.exists('Address', address_name):
-                    break
-            else:
-                raise ValueError('Too many duplicate entries of this address!')
-        address_doc.name = address_name
-        address_doc.flags.name_set = True
-        address_doc.insert()
-
-        db_address_name = address_doc.name
+    if address_changed:
         # Update the customer territory, if required
-        territory = determine_territory(address_doc.country)
-        if territory != frappe.db.get_value('Customer', db_cust_name,
-                                            'territory'):
+        territory = determine_territory(
+            frappe.db.get_value('Address', db_address_name, 'country')
+        )
+        db_territory = frappe.db.get_value(
+            'Customer', db_cust_name, 'territory'
+        )
+        if territory != db_territory:
             frappe.set_value('Customer', db_cust_name, 'territory', territory)
         updated_db = True
 
@@ -708,6 +637,90 @@ def create_customer(customer_dict, address_dict, changes=None, print_func=None):
         frappe.db.commit()
 
     return db_cust_name, db_address_name
+
+
+def create_customer_address(address_dict, db_cust_name, changes):
+    """Find or add an Address for a Customer, linked to the Customer.
+    Does not duplicate entries where possible.
+
+    Arguments:
+        address_dict: a dictionary ready to create an Address doctype.
+        db_cust_name: the Customer's name.
+        changes: a sync log list to append to.
+
+    Returns the Address's name, and whether the Address was added or
+    linked to the Customer.
+    """
+
+    # Get name of existing address, if one exists
+    address_fields = db_get_ebay_doc(
+        "Address", address_dict['ebay_address_id'], fields=["name"],
+        log=changes, none_ok=True)
+    if address_fields:
+        return address_fields.get('name'), False
+
+    # Test if there is already an identical address without the AddressID
+    keys = ('address_title', 'address_line1', 'address_line2',
+            'city', 'pincode')
+    filters = {}
+    for key in keys:
+        filters[key] = address_dict[key] or ''
+
+    address_queries = frappe.db.get_all(
+        "Address",
+        fields=["name"],
+        filters=filters)
+
+    if len(address_queries) >= 1:
+        # We have found a matching address; add eBay AddressID
+        db_address_name = address_queries[0].name
+        address_doc = frappe.get_doc("Address", db_address_name)
+        for link in address_doc.links:
+            if (link.link_doctype == 'Customer'
+                    and link.link_name == db_cust_name):
+                # A dynamic link to the customer exists
+                break
+        else:
+            # There was no link; add one
+            link_doc = address_doc.append('links')
+            link_doc.link_doctype = 'Customer'
+            link_doc.link_name = db_cust_name
+        try:
+            address_doc.save()
+        except Exception as e:
+            raise ErpnextEbaySyncError(
+                f'Failed to update existing address:\n'
+                + f'{address_doc.as_dict()}'
+            ) from e
+        return db_address_name, True
+
+    # Add address, with link
+    address_dict['links'] = [{
+        'link_doctype': 'Customer',
+        'link_name': db_cust_name}]
+    address_doc = frappe.get_doc(address_dict)
+    # Frappe automatically generates a name from the address title and
+    # address type, and adds a suffix if this already exists. Unfortunately,
+    # this breaks if there are special characters, such as apostrophes,
+    # in the address title, so let's just do it ourselves...
+    address_prefix = (
+        frappe.utils.cstr(address_doc.address_title).strip()
+        + "-"
+        + frappe.utils.cstr(address_doc.address_type).strip()
+    )
+    address_name = address_prefix
+    if frappe.db.exists('Address', address_name):
+        for suffix in range(1, maximum_address_duplicates+1):
+            address_name = f'{address_prefix}-{suffix}'
+            if not frappe.db.exists('Address', address_name):
+                break
+        else:
+            raise ValueError('Too many duplicate entries of this address!')
+    address_doc.name = address_name
+    address_doc.flags.name_set = True
+    address_doc.insert()
+
+    return address_doc.name, True
 
 
 def extract_order_info(order, db_cust_name, db_address_name, changes=None):
