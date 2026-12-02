@@ -12,7 +12,9 @@ import unittest
 import frappe
 
 from erpnext_ebay.sync_orders_rest import (
-    ErpnextEbaySyncError, create_customer, extract_customer, strip_ebay_evtn
+    NORWEGIAN_VOEC_ADDRESS_LINE, NORWEGIAN_VOEC_REFERENCE,
+    ErpnextEbaySyncError, create_customer, extract_customer,
+    is_norwegian_vat, strip_ebay_evtn
 )
 
 ORDER_ID = '00-00000-00000'
@@ -244,6 +246,23 @@ class TestExtractCustomer(unittest.TestCase):
                                     'no shipping address'):
             extract_customer(order)
 
+    def test_014_voec_declaration_removed_from_final_destination(self):
+        final_destination = dict(
+            FINAL_DESTINATION, country_code='NO', postal_code='0150',
+            state_or_province=None,
+            address_line2=NORWEGIAN_VOEC_ADDRESS_LINE
+        )
+        order = make_order(
+            HUB_NAME, 'Jane Example', final_destination,
+            international_shipping=True
+        )
+        customer_dict, address_dict, final_destination_dict = (
+            extract_customer(order)
+        )
+
+        self.assertEqual(final_destination_dict['country'], 'Norway')
+        self.assertFalse(final_destination_dict['address_line2'])
+
 
 class TestCreateCustomer(unittest.TestCase):
     """Tests for adding the Customer and Addresses of an order."""
@@ -388,3 +407,79 @@ class TestStripEbayEvtn(unittest.TestCase):
         for address_line in (None, '', '1 Test Street',
                              'ebay0AB12CD Test Street', 'ebay Test Road'):
             self.assertEqual(strip_ebay_evtn(address_line), address_line)
+
+
+class TestIsNorwegianVat(unittest.TestCase):
+    """Tests for recognising Norwegian VAT collected by eBay."""
+
+    @staticmethod
+    def make_line_item(reference=None):
+        """Return a minimal order line item, with an eBay Collect and Remit
+        tax if given a reference.
+
+        Arguments:
+            reference: the value of the tax's eBay reference.
+        """
+        if reference is None:
+            return {'ebay_collect_and_remit_taxes': None}
+        return {'ebay_collect_and_remit_taxes': [{
+            'tax_type': None,
+            'amount': {'value': '10.00', 'currency': 'GBP'},
+            'ebay_reference': {'name': 'VOEC NO', 'value': reference}
+        }]}
+
+    ##########################
+    # is_norwegian_vat tests #
+    ##########################
+
+    def test_301_voec_reference(self):
+        line_item = self.make_line_item(NORWEGIAN_VOEC_REFERENCE)
+
+        self.assertTrue(
+            is_norwegian_vat(make_international_order(), line_item, 'Norway')
+        )
+
+    def test_302_voec_line_of_final_destination(self):
+        order = make_international_order()
+        order['fulfillment_start_instructions'][0][
+            'final_destination_address'
+        ]['address_line2'] = NORWEGIAN_VOEC_ADDRESS_LINE
+
+        self.assertTrue(
+            is_norwegian_vat(order, self.make_line_item(), 'Norway')
+        )
+
+    def test_303_voec_line_of_shipping_address(self):
+        order = make_order()
+        order['fulfillment_start_instructions'][0]['shipping_step'][
+            'ship_to'
+        ]['contact_address']['address_line2'] = NORWEGIAN_VOEC_ADDRESS_LINE
+
+        self.assertTrue(
+            is_norwegian_vat(order, self.make_line_item(), 'Norway')
+        )
+
+    def test_304_hub_address_line_is_not_checked(self):
+        # An order shipped to a hub is checked at its final destination
+        order = make_international_order()
+        order['fulfillment_start_instructions'][0]['shipping_step'][
+            'ship_to'
+        ]['contact_address']['address_line2'] = NORWEGIAN_VOEC_ADDRESS_LINE
+
+        self.assertFalse(
+            is_norwegian_vat(order, self.make_line_item(), 'Norway')
+        )
+
+    def test_305_not_without_voec_marker(self):
+        line_item = self.make_line_item('Another reference')
+
+        self.assertFalse(
+            is_norwegian_vat(make_international_order(), line_item, 'Norway')
+        )
+
+    def test_306_not_outside_norway(self):
+        line_item = self.make_line_item(NORWEGIAN_VOEC_REFERENCE)
+
+        self.assertFalse(
+            is_norwegian_vat(make_international_order(), line_item, 'Sweden')
+        )

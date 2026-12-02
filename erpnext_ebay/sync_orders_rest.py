@@ -142,6 +142,11 @@ TAX_DESCRIPTION = {
 # shipping address name, ahead of the recipient (upper case)
 EBAY_HUB_CARE_OF_NAMES = {'EISEMA', 'EIS', 'EBAY HUB'}
 
+# eBay's Norwegian VAT (VOEC) registration, as it appears in the delivery
+# address line 2, and in the reference of eBay Collect and Remit taxes
+NORWEGIAN_VOEC_ADDRESS_LINE = 'VOEC NO:2024926 Code:Paid'
+NORWEGIAN_VOEC_REFERENCE = 'VOEC NO:2024926'
+
 # Fee type for (non-refundable) fee type
 EBAY_FIXED_FEE = 'FINAL_VALUE_FEE_FIXED_PER_ORDER'
 
@@ -514,7 +519,7 @@ def extract_shipping_address(order_id, ship_to, address_title,
     db_country = sanitize_country_code(country_code)
 
     # Strip out Norwegian VAT declaration, if present
-    if db_country == 'Norway' and address_line2 == 'VOEC NO:2024926 Code:Paid':
+    if db_country == 'Norway' and address_line2 == NORWEGIAN_VOEC_ADDRESS_LINE:
         address_line2 = ''
 
     if not address_line1 and address_line2:
@@ -654,6 +659,9 @@ def extract_final_destination(order_id, final_destination, ship_to,
 
     address_line1 = final_destination.get('address_line1')
     address_line2 = final_destination.get('address_line2')
+    # Strip out Norwegian VAT declaration, if present
+    if db_country == 'Norway' and address_line2 == NORWEGIAN_VOEC_ADDRESS_LINE:
+        address_line2 = ''
     if not address_line1 and address_line2:
         # If first address line is empty, but the second is not,
         # bump into the first address line (which must not be empty)
@@ -1316,19 +1324,15 @@ def create_sales_invoice(order_dict, order, listing_site, purchase_site,
             tax_type = tax_item['tax_type']
             if tax_type in ('STATE_SALES_TAX', 'GST', 'VAT', 'IMPORT_VAT'):
                 continue  # Appear in eBay Collect and Remit section
-            original_address2 = (
-                order['fulfillment_start_instructions'][0]['shipping_step']
-                ['ship_to']['contact_address']['address_line2']
-            )
             norwegian_vat = (
-                tax_type is None and country == 'Norway'
-                and original_address2 == 'VOEC NO:2024926 Code:Paid'
+                tax_type is None
+                and is_norwegian_vat(order, line_item, country)
             )
             if norwegian_vat:
                 if line_item['ebay_collect_and_remit_taxes']:
                     for car_item in line_item['ebay_collect_and_remit_taxes']:
                         ebay_ref = car_item.get('ebay_reference') or {}
-                        if ebay_ref.get('value') == 'VOEC NO:2024926':
+                        if ebay_ref.get('value') == NORWEGIAN_VOEC_REFERENCE:
                             car_item['tax_type'] = 'NOR_VAT'
                 else:
                     # Special-case Norwegian VAT without CAR - build
@@ -2092,6 +2096,36 @@ def create_return_sales_invoice(order_dict, order, trans_by_order, changes,
 
     # Commit changes to database
     frappe.db.commit()
+
+
+def is_norwegian_vat(order, line_item, country):
+    """Return whether an order line item's tax is Norwegian VAT collected
+    by eBay under its VOEC registration.
+
+    eBay marks it with a VOEC reference on the line item's eBay Collect and
+    Remit taxes, or with a VOEC declaration as line 2 of the delivery
+    address: the final destination address of an order shipped to an eBay
+    hub, otherwise the shipping address.
+
+    Arguments:
+        order: a single order entry from the eBay Fulfillment API.
+        line_item: one of the order's line items.
+        country: the country the order is finally delivered to.
+    """
+    if country != 'Norway':
+        return False
+
+    for car_item in line_item.get('ebay_collect_and_remit_taxes') or []:
+        ebay_ref = car_item.get('ebay_reference') or {}
+        if ebay_ref.get('value') == NORWEGIAN_VOEC_REFERENCE:
+            return True
+
+    fulfillment = order['fulfillment_start_instructions'][0]
+    delivery_address = (
+        fulfillment.get('final_destination_address')
+        or fulfillment['shipping_step']['ship_to']['contact_address']
+    )
+    return delivery_address.get('address_line2') == NORWEGIAN_VOEC_ADDRESS_LINE
 
 
 def get_magic_exchange_rate(rate, home_amount, foreign_amount):
