@@ -505,8 +505,8 @@ def extract_shipping_address(order_id, ship_to, address_title,
     """
     shipping_address = ship_to.get('contact_address') or {}
 
-    address_line1 = shipping_address.get('address_line1')
-    address_line2 = shipping_address.get('address_line2')
+    address_line1 = strip_ebay_evtn(shipping_address.get('address_line1'))
+    address_line2 = strip_ebay_evtn(shipping_address.get('address_line2'))
     city = shipping_address.get('city')
     county = shipping_address.get('county')
     state = shipping_address.get('state_or_province')
@@ -519,39 +519,20 @@ def extract_shipping_address(order_id, ship_to, address_title,
     primary_phone = ship_to.get('primary_phone') or {}
     phone_number = primary_phone.get('phone_number')
 
-    # Find the system name for the country_name
+    # Find the system's Country name for the country code
     db_country = sanitize_country_code(country_code)
-
-    # Strip the silly eBay eVTN from address lines
-    if address_line1:
-        if is_ebay_evtn(address_line1):
-            address_line1 = ''
-        elif ' ' in address_line1:
-            start, sep, last_word = address_line1.rpartition(' ')
-            if is_ebay_evtn(last_word):
-                address_line1 = start
-    if address_line2:
-        if is_ebay_evtn(address_line2):
-            address_line2 = ''
-        elif ' ' in address_line2:
-            start, sep, last_word = address_line2.rpartition(' ')
-            if is_ebay_evtn(last_word):
-                address_line2 = start
 
     # Strip out Norwegian VAT declaration, if present
     if db_country == 'Norway' and address_line2 == 'VOEC NO:2024926 Code:Paid':
         address_line2 = ''
 
-    # Rest of the information
     if not address_line1 and address_line2:
         # If first address line is empty, but the second is not,
         # bump into the first address line (which must not be empty)
         address_line1, address_line2 = address_line2, ''
 
-    # Note - the Fulfillment API does not generate an eBay AddressID
-    # so we use the Order ID prefixed by 'ORDER_'
-
-    # Prepare the address dictionary
+    # The Fulfillment API does not give an eBay address ID, so use the
+    # order ID, prefixed by 'ORDER_'
     ebay_address_id = f'ORDER_{order_id}'
     unrecognised_postcode = False
     if postcode is not None and db_country == 'United Kingdom':
@@ -2178,6 +2159,24 @@ def tidy_name(name):
 def is_ebay_evtn(address_fragment):
     """Test if the address fragment provided is an eBay VTN."""
     return address_fragment.startswith('ebay') and len(address_fragment) == 11
+
+
+def strip_ebay_evtn(address_line):
+    """Return an address line without an eBay VTN, which eBay may give as
+    the whole line or as its last word.
+
+    Arguments:
+        address_line: the address line, or None.
+    """
+    if not address_line:
+        return address_line
+    if is_ebay_evtn(address_line):
+        return ''
+    if ' ' in address_line:
+        start, _, last_word = address_line.rpartition(' ')
+        if is_ebay_evtn(last_word):
+            return start
+    return address_line
 
 
 def sanitize_country_code(country_code):

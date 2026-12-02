@@ -12,7 +12,7 @@ import unittest
 import frappe
 
 from erpnext_ebay.sync_orders_rest import (
-    ErpnextEbaySyncError, create_customer, extract_customer
+    ErpnextEbaySyncError, create_customer, extract_customer, strip_ebay_evtn
 )
 
 ORDER_ID = '00-00000-00000'
@@ -362,3 +362,24 @@ class TestCreateCustomer(unittest.TestCase):
             frappe.db.get_value('Customer', customer, 'territory'),
             'United Kingdom'
         )
+
+
+class TestStripEbayEvtn(unittest.TestCase):
+    """Tests for removing eBay VTNs from address lines."""
+
+    #########################
+    # strip_ebay_evtn tests #
+    #########################
+
+    def test_201_evtn_line_is_emptied(self):
+        self.assertEqual(strip_ebay_evtn('ebay0AB12CD'), '')
+
+    def test_202_evtn_last_word_is_removed(self):
+        self.assertEqual(
+            strip_ebay_evtn('1 Test Street ebay0AB12CD'), '1 Test Street'
+        )
+
+    def test_203_other_lines_are_kept(self):
+        for address_line in (None, '', '1 Test Street',
+                             'ebay0AB12CD Test Street', 'ebay Test Road'):
+            self.assertEqual(strip_ebay_evtn(address_line), address_line)
