@@ -24,7 +24,7 @@ from erpnext.controllers.sales_and_purchase_return import make_return_doc
 
 from .ebay_constants import EBAY_MARKETPLACE_IDS, EU_COUNTRIES
 from .ebay_get_requests import ebay_logger
-from .ebay_requests_rest import get_order, get_orders, get_transactions
+from .ebay_requests_rest import get_orders, get_transactions
 from erpnext_ebay.utils.addressing_utils import (
     repair_split_uk_postcode, sanitize_postcode
 )
@@ -297,10 +297,8 @@ def sync_orders(num_days: int | None = None, sandbox: bool = False,
                             order['line_items'], str(e)))
 
                 # Create/update Customer
-                # TODO FIXME only passing sandbox to work around missing
-                # ship_to
                 cust_details, address_details, final_destination_details = (
-                    extract_customer(order, sandbox, msgprint_log)
+                    extract_customer(order, msgprint_log)
                 )
                 db_cust_name, db_address_name, db_final_destination_name = (
                     create_customer(
@@ -367,13 +365,11 @@ def sync_orders(num_days: int | None = None, sandbox: bool = False,
     return
 
 
-def extract_customer(order, sandbox, msgprint_log=None):
+def extract_customer(order, msgprint_log=None):
     """Process an order, and extract limited customer information.
 
     Arguments:
         order: a single order entry from the eBay Sell Fulfillment API.
-        sandbox: whether to use the eBay sandbox for any further order
-            lookup.
         msgprint_log: a list of messages to append warnings to.
 
     Returns a tuple of three dictionaries.
@@ -397,16 +393,11 @@ def extract_customer(order, sandbox, msgprint_log=None):
     if fulfillments:
         ship_to = fulfillments[0]['shipping_step']['ship_to']
         if not ship_to:
-            # TODO FIXME This is a bodge because eBay erratically decides
-            # not to supply shipping information because weirdness
-            single_order = get_order(order_id=order['order_id'],
-                                     sandbox=sandbox)
-            ship_to = (
-                single_order
-                ['fulfillment_start_instructions'][0]['shipping_step']
-                .get('ship_to') or {}
+            # The order is synced again by a later sync, so it is added
+            # once eBay supplies its shipping address
+            raise ErpnextEbaySyncError(
+                f'Order {order_id} has no shipping address from eBay'
             )
-            fulfillments[0]['shipping_step']['ship_to'] = ship_to
         final_destination = fulfillments[0].get('final_destination_address')
     else:
         ship_to = {}

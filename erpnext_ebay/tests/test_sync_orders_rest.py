@@ -110,7 +110,7 @@ class TestExtractCustomer(unittest.TestCase):
 
     def test_001_customer_named_after_registration_name(self):
         customer_dict, address_dict, _ = extract_customer(
-            make_order('Sam Recipient', 'Jane Example'), False
+            make_order('Sam Recipient', 'Jane Example')
         )
 
         self.assertEqual(customer_dict['customer_name'], 'Jane Example')
@@ -118,7 +118,7 @@ class TestExtractCustomer(unittest.TestCase):
 
     def test_002_names_in_one_case_are_tidied(self):
         customer_dict, address_dict, _ = extract_customer(
-            make_order('sam recipient', 'JANE EXAMPLE'), False
+            make_order('sam recipient', 'JANE EXAMPLE')
         )
 
         self.assertEqual(customer_dict['customer_name'], 'Jane Example')
@@ -127,13 +127,13 @@ class TestExtractCustomer(unittest.TestCase):
     def test_003_customer_named_after_recipient_without_registration(self):
         for registration_name in (None, ''):
             customer_dict, address_dict, _ = extract_customer(
-                make_order('Sam Recipient', registration_name), False
+                make_order('Sam Recipient', registration_name)
             )
             self.assertEqual(customer_dict['customer_name'], 'Sam Recipient')
 
     def test_004_customer_named_after_username_without_names(self):
         customer_dict, address_dict, _ = extract_customer(
-            make_order(None, None), False
+            make_order(None, None)
         )
 
         self.assertEqual(customer_dict['customer_name'], EBAY_USER_ID)
@@ -141,7 +141,7 @@ class TestExtractCustomer(unittest.TestCase):
 
     def test_005_no_final_destination(self):
         customer_dict, address_dict, final_destination_dict = (
-            extract_customer(make_order(), False)
+            extract_customer(make_order())
         )
 
         self.assertIsNone(final_destination_dict)
@@ -149,7 +149,7 @@ class TestExtractCustomer(unittest.TestCase):
 
     def test_006_final_destination_address(self):
         customer_dict, address_dict, final_destination_dict = (
-            extract_customer(make_international_order(), False)
+            extract_customer(make_international_order())
         )
 
         self.assertEqual(
@@ -174,7 +174,7 @@ class TestExtractCustomer(unittest.TestCase):
 
     def test_007_shipping_address_is_the_hub(self):
         customer_dict, address_dict, final_destination_dict = (
-            extract_customer(make_international_order(), False)
+            extract_customer(make_international_order())
         )
 
         self.assertEqual(address_dict['address_title'], HUB_NAME)
@@ -184,7 +184,7 @@ class TestExtractCustomer(unittest.TestCase):
 
     def test_008_territory_of_final_destination(self):
         customer_dict, address_dict, final_destination_dict = (
-            extract_customer(make_international_order(), False)
+            extract_customer(make_international_order())
         )
 
         self.assertEqual(customer_dict['territory'], 'Rest Of The World')
@@ -201,9 +201,7 @@ class TestExtractCustomer(unittest.TestCase):
                                'Sam Recipient - C/O Test Forwarding Ltd',
                                'EIS - C/O Sam Recipient'):
             customer_dict, address_dict, final_destination_dict = (
-                extract_customer(
-                    make_international_order(recipient_name), False
-                )
+                extract_customer(make_international_order(recipient_name))
             )
             self.assertEqual(
                 final_destination_dict['address_title'], 'Sam Recipient'
@@ -216,9 +214,7 @@ class TestExtractCustomer(unittest.TestCase):
                                'Sam Mac/O Forwarding',
                                'Sam Recipient C/O'):
             customer_dict, address_dict, final_destination_dict = (
-                extract_customer(
-                    make_international_order(recipient_name), False
-                )
+                extract_customer(make_international_order(recipient_name))
             )
             self.assertEqual(
                 final_destination_dict['address_title'], 'Jane Example'
@@ -228,7 +224,7 @@ class TestExtractCustomer(unittest.TestCase):
         order = make_order(international_shipping=True)
         with self.assertRaisesRegex(ErpnextEbaySyncError,
                                     'no final destination address'):
-            extract_customer(order, False)
+            extract_customer(order)
 
     def test_012_unrecognised_final_destination_country(self):
         order = make_international_order()
@@ -237,7 +233,16 @@ class TestExtractCustomer(unittest.TestCase):
         ]['country_code'] = 'XX'
         with self.assertRaisesRegex(ErpnextEbaySyncError,
                                     'unrecognised country code'):
-            extract_customer(order, False)
+            extract_customer(order)
+
+    def test_013_order_without_shipping_address(self):
+        order = make_order()
+        order['fulfillment_start_instructions'][0]['shipping_step'][
+            'ship_to'
+        ] = None
+        with self.assertRaisesRegex(ErpnextEbaySyncError,
+                                    'no shipping address'):
+            extract_customer(order)
 
 
 class TestCreateCustomer(unittest.TestCase):
@@ -293,7 +298,7 @@ class TestCreateCustomer(unittest.TestCase):
             order: the eBay order.
         """
         customer_dict, address_dict, final_destination_dict = (
-            extract_customer(order, False)
+            extract_customer(order)
         )
         return create_customer(
             customer_dict, address_dict, final_destination_dict
