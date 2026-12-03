@@ -42,7 +42,7 @@ use_sync_log = True
 continue_on_error = True
 
 # Maximum number of attempts to add duplicate address (by adding -1, -2 etc)
-maximum_address_duplicates = 10
+maximum_address_duplicates = 1000
 
 # Maximum number of days that can be polled
 MAX_DAYS = 90
@@ -799,13 +799,17 @@ def create_customer_address(address_dict, db_cust_name, changes):
     """Find or add an Address for a Customer, linked to the Customer.
     Does not duplicate entries where possible.
 
+    An Address is found by its eBay address ID, or else is one of the
+    Customer's own Addresses with the same title, address lines, city,
+    postcode, country, phone and email.
+
     Arguments:
         address_dict: a dictionary ready to create an Address doctype.
         db_cust_name: the Customer's name.
         changes: a sync log list to append to.
 
-    Returns the Address's name, and whether the Address was added or
-    linked to the Customer.
+    Returns the Address's name, and False if it was found by its eBay
+    address ID, or True if it was found by its details or added.
     """
 
     # Get name of existing address, if one exists
@@ -815,40 +819,23 @@ def create_customer_address(address_dict, db_cust_name, changes):
     if address_fields:
         return address_fields.get('name'), False
 
-    # Test if there is already an identical address without the AddressID
-    keys = ('address_title', 'address_line1', 'address_line2',
-            'city', 'pincode')
-    filters = {}
-    for key in keys:
-        filters[key] = address_dict[key] or ''
-
-    address_queries = frappe.db.get_all(
-        "Address",
-        fields=["name"],
-        filters=filters)
-
-    if len(address_queries) >= 1:
-        # We have found a matching address; add eBay AddressID
-        db_address_name = address_queries[0].name
-        address_doc = frappe.get_doc("Address", db_address_name)
-        for link in address_doc.links:
-            if (link.link_doctype == 'Customer'
-                    and link.link_name == db_cust_name):
-                # A dynamic link to the customer exists
-                break
-        else:
-            # There was no link; add one
-            link_doc = address_doc.append('links')
-            link_doc.link_doctype = 'Customer'
-            link_doc.link_name = db_cust_name
-        try:
-            address_doc.save()
-        except Exception as e:
-            raise ErpnextEbaySyncError(
-                f'Failed to update existing address:\n'
-                + f'{address_doc.as_dict()}'
-            ) from e
-        return db_address_name, True
+    # Test if the Customer already has an identical address (which may
+    # have another eBay address ID, or none)
+    keys = ('address_title', 'address_line1', 'address_line2', 'city',
+            'pincode', 'country', 'phone', 'email_id')
+    filters = [
+        ['Address', key, '=', address_dict.get(key) or '']
+        for key in keys
+    ] + [
+        ['Dynamic Link', 'link_doctype', '=', 'Customer'],
+        ['Dynamic Link', 'link_name', '=', db_cust_name]
+    ]
+    address_names = frappe.get_all(
+        'Address', filters=filters, order_by='`tabAddress`.creation',
+        pluck='name'
+    )
+    if address_names:
+        return address_names[0], True
 
     # Add address, with link
     address_dict['links'] = [{

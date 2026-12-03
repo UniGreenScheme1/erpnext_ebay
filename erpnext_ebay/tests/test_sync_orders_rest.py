@@ -13,12 +13,13 @@ import frappe
 
 from erpnext_ebay.sync_orders_rest import (
     NORWEGIAN_VOEC_ADDRESS_LINE, NORWEGIAN_VOEC_REFERENCE,
-    ErpnextEbaySyncError, create_customer, extract_customer,
-    is_norwegian_vat, strip_ebay_evtn
+    ErpnextEbaySyncError, create_customer, create_customer_address,
+    extract_customer, is_norwegian_vat, strip_ebay_evtn
 )
 
 ORDER_ID = '00-00000-00000'
 EBAY_USER_ID = 'test_sync_buyer'
+OTHER_EBAY_USER_ID = 'test_sync_other_buyer'
 CUSTOMER_GROUP = 'Individual'
 TERRITORIES = ('United Kingdom', 'Rest Of The World')
 
@@ -294,7 +295,7 @@ class TestCreateCustomer(unittest.TestCase):
 
     @staticmethod
     def delete_test_records():
-        """Delete the test Customer and its Addresses, and commit."""
+        """Delete the test Customers and their Addresses, and commit."""
         address_names = frappe.get_all(
             'Address',
             filters={'ebay_address_id': ['like', f'ORDER_{ORDER_ID}%']},
@@ -302,8 +303,10 @@ class TestCreateCustomer(unittest.TestCase):
         )
         for address_name in address_names:
             frappe.delete_doc('Address', address_name, force=True)
+        ebay_user_ids = [EBAY_USER_ID, OTHER_EBAY_USER_ID]
         customer_names = frappe.get_all(
-            'Customer', filters={'ebay_user_id': EBAY_USER_ID}, pluck='name'
+            'Customer', filters={'ebay_user_id': ['in', ebay_user_ids]},
+            pluck='name'
         )
         for customer_name in customer_names:
             frappe.delete_doc('Customer', customer_name, force=True)
@@ -386,6 +389,74 @@ class TestCreateCustomer(unittest.TestCase):
             frappe.db.get_value('Customer', customer, 'territory'),
             'United Kingdom'
         )
+
+    def test_105_customer_address_found_by_details(self):
+        order = make_order(registration_name='Jo Test')
+        customer, shipping_address, final_destination = (
+            self.create_customer_for(order)
+        )
+        customer_dict, address_dict, final_destination_dict = (
+            extract_customer(order)
+        )
+        address_dict['ebay_address_id'] = f'ORDER_{ORDER_ID}_SECOND'
+
+        address_name, changed = create_customer_address(
+            address_dict, customer, []
+        )
+
+        self.assertEqual(address_name, shipping_address)
+        self.assertTrue(changed)
+        self.assertFalse(
+            frappe.db.exists('Address', {
+                'ebay_address_id': f'ORDER_{ORDER_ID}_SECOND'
+            })
+        )
+
+    def test_106_other_customers_address_not_used(self):
+        customer, shipping_address, final_destination = (
+            self.create_customer_for(make_order(registration_name='Jo Test'))
+        )
+        # Another buyer, whose shipping address has the same details
+        other_order = make_order(registration_name='Kim Test')
+        other_order['buyer']['username'] = OTHER_EBAY_USER_ID
+        customer_dict, address_dict, final_destination_dict = (
+            extract_customer(other_order)
+        )
+        address_dict['ebay_address_id'] = f'ORDER_{ORDER_ID}_OTHER'
+
+        other_customer, other_address, other_final_destination = (
+            create_customer(customer_dict, address_dict)
+        )
+
+        self.assertNotEqual(other_address, shipping_address)
+        self.assertLinkedToCustomer(other_address, other_customer)
+        self.assertFalse(frappe.db.exists('Dynamic Link', {
+            'parenttype': 'Address',
+            'parent': shipping_address,
+            'link_doctype': 'Customer',
+            'link_name': other_customer
+        }))
+
+    def test_107_different_contact_or_country_is_new_address(self):
+        order = make_order(registration_name='Jo Test')
+        customer, shipping_address, final_destination = (
+            self.create_customer_for(order)
+        )
+        for fieldname, value in (('phone', '+1 555 0199'),
+                                 ('email_id', 'other@example.com'),
+                                 ('country', 'Ireland')):
+            customer_dict, address_dict, final_destination_dict = (
+                extract_customer(order)
+            )
+            address_dict[fieldname] = value
+            address_dict['ebay_address_id'] = f'ORDER_{ORDER_ID}_{fieldname}'
+
+            address_name, changed = create_customer_address(
+                address_dict, customer, []
+            )
+
+            self.assertNotEqual(address_name, shipping_address, fieldname)
+            self.assertTrue(changed)
 
 
 class TestStripEbayEvtn(unittest.TestCase):
