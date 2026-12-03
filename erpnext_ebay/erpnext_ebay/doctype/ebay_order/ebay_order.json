@@ -11,6 +11,7 @@
   "ebay_address_id",
   "customer",
   "customer_name",
+  "registration_address",
   "address",
   "final_destination_address"
  ],
@@ -57,7 +58,7 @@
    "fieldname": "address",
    "fieldtype": "Data",
    "in_list_view": 1,
-   "label": "Address",
+   "label": "Shipping address",
    "read_only": 1
   },
   {
@@ -66,12 +67,19 @@
    "in_list_view": 1,
    "label": "Final destination address",
    "read_only": 1
+  },
+  {
+   "fieldname": "registration_address",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Registration address",
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "in_create": 1,
  "links": [],
- "modified": "2026-12-02 13:47:21.294064",
+ "modified": "2026-12-03 11:01:38.413482",
  "modified_by": "Administrator",
  "module": "Erpnext Ebay",
  "name": "eBay order",
