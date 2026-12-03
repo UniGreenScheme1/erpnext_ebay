@@ -10,7 +10,9 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from erpnext_ebay.sync_orders_rest import ErpnextEbaySyncError, extract_customer
+from erpnext_ebay.sync_orders_rest import (
+    ErpnextEbaySyncError, extract_shipping_address
+)
 from erpnext_ebay.utils import addressing_utils
 from erpnext_ebay.utils.addressing_utils import (
     is_london_postcode, join_split_uk_postcode, lookup_postcode,
@@ -65,9 +67,9 @@ def nominatim_response(address):
     return mock_response(json_data={'address': address})
 
 
-def make_order(postal_code, city, county=None):
-    """Return a minimal eBay Sell Fulfillment API order with a UK
-    shipping address.
+def make_ship_to(postal_code, city, county=None):
+    """Return a minimal eBay Sell Fulfillment API shipping address contact
+    (an order's ship_to) with a UK address.
 
     Arguments:
         postal_code: the address postal_code.
@@ -75,25 +77,32 @@ def make_order(postal_code, city, county=None):
         county: the address county.
     """
     return {
-        'order_id': '00-00000-00000',
-        'buyer': {'username': 'test_buyer'},
-        'fulfillment_start_instructions': [{
-            'shipping_step': {
-                'ship_to': {
-                    'full_name': 'Test Buyer',
-                    'contact_address': {
-                        'address_line1': '1 Test Street',
-                        'address_line2': None,
-                        'city': city,
-                        'county': county,
-                        'state_or_province': None,
-                        'postal_code': postal_code,
-                        'country_code': 'GB'
-                    }
-                }
-            }
-        }]
+        'full_name': 'Test Buyer',
+        'contact_address': {
+            'address_line1': '1 Test Street',
+            'address_line2': None,
+            'city': city,
+            'county': county,
+            'state_or_province': None,
+            'postal_code': postal_code,
+            'country_code': 'GB'
+        }
     }
+
+
+def extract_address(ship_to, msgprint_log=None):
+    """Return the shipping Address dictionary extract_shipping_address
+    returns for a shipping address contact.
+
+    Arguments:
+        ship_to: the shipping address contact.
+        msgprint_log: a list of messages to append warnings to.
+    """
+    if msgprint_log is None:
+        msgprint_log = []
+    return extract_shipping_address(
+        '00-00000-00000', ship_to, 'Test Buyer', 'GB', msgprint_log
+    )
 
 
 class TestAddressingUtils(unittest.TestCase):
@@ -313,9 +322,9 @@ class TestAddressingUtils(unittest.TestCase):
             with self.assertRaises(requests.RequestException):
                 repair_split_uk_postcode('AB1', '2CD')
 
-    ##########################
-    # extract_customer tests #
-    ##########################
+    ##################################
+    # extract_shipping_address tests #
+    ##################################
 
     def test_501_repairs_split_postcode(self):
         msgprint_log = []
@@ -326,8 +335,8 @@ class TestAddressingUtils(unittest.TestCase):
                     'town': 'Testford', 'county': 'Exampleshire'
                 })
             )
-            customer_dict, address_dict = extract_customer(
-                make_order('AB1', '2CD'), False, msgprint_log
+            address_dict = extract_address(
+                make_ship_to('AB1', '2CD'), msgprint_log
             )
 
         self.assertEqual(address_dict['pincode'], 'AB1 2CD')
@@ -344,8 +353,8 @@ class TestAddressingUtils(unittest.TestCase):
                     'town': 'Testford', 'county': 'Exampleshire'
                 })
             )
-            customer_dict, address_dict = extract_customer(
-                make_order('AB1', '2CD', county='Sampleshire'), False
+            address_dict = extract_address(
+                make_ship_to('AB1', '2CD', county='Sampleshire')
             )
 
         self.assertEqual(address_dict['city'], 'Testford')
@@ -357,9 +366,7 @@ class TestAddressingUtils(unittest.TestCase):
                 postcodes_io_response('AB1 2CD'),
                 nominatim_response({})
             )
-            customer_dict, address_dict = extract_customer(
-                make_order('AB1', '2CD'), False
-            )
+            address_dict = extract_address(make_ship_to('AB1', '2CD'))
 
         self.assertEqual(address_dict['pincode'], 'AB1 2CD')
         self.assertEqual(address_dict['city'], '-')
@@ -369,7 +376,7 @@ class TestAddressingUtils(unittest.TestCase):
         with patch(REQUESTS_GET) as mock_get:
             with self.assertRaisesRegex(ErpnextEbaySyncError,
                                         'unrecognised UK postcode'):
-                extract_customer(make_order('AB1', 'Testborough'), False)
+                extract_address(make_ship_to('AB1', 'Testborough'))
         mock_get.assert_not_called()
 
     def test_505_postcodes_io_failure_raises_sync_error(self):
@@ -379,4 +386,4 @@ class TestAddressingUtils(unittest.TestCase):
             )
             with self.assertRaisesRegex(ErpnextEbaySyncError,
                                         'Postcode lookup failed'):
-                extract_customer(make_order('AB1', '2CD'), False)
+                extract_address(make_ship_to('AB1', '2CD'))

@@ -1,15 +1,18 @@
 {
+ "actions": [],
  "autoname": "field:ebay_order_id",
  "creation": "2016-06-01 16:49:40.872621",
  "doctype": "DocType",
  "document_type": "Document",
+ "engine": "InnoDB",
  "field_order": [
   "ebay_order_id",
   "ebay_user_id",
   "ebay_address_id",
   "customer",
   "customer_name",
-  "address"
+  "address",
+  "final_destination_address"
  ],
  "fields": [
   {
@@ -33,7 +36,6 @@
   {
    "fieldname": "ebay_address_id",
    "fieldtype": "Data",
-   "in_list_view": 1,
    "label": "eBay address ID",
    "read_only": 1
   },
@@ -57,13 +59,23 @@
    "in_list_view": 1,
    "label": "Address",
    "read_only": 1
+  },
+  {
+   "fieldname": "final_destination_address",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Final destination address",
+   "read_only": 1
   }
  ],
+ "grid_page_length": 50,
  "in_create": 1,
- "modified": "2021-10-25 09:16:30.800225",
+ "links": [],
+ "modified": "2026-12-02 13:47:21.294064",
  "modified_by": "Administrator",
  "module": "Erpnext Ebay",
  "name": "eBay order",
+ "naming_rule": "By fieldname",
  "owner": "Administrator",
  "permissions": [
   {
@@ -87,7 +99,10 @@
    "share": 1
   }
  ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
  "sort_field": "modified",
  "sort_order": "DESC",
+ "states": [],
  "track_changes": 1
 }
