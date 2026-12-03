@@ -42,7 +42,7 @@ use_sync_log = True
 continue_on_error = True
 
 # Maximum number of attempts to add duplicate address (by adding -1, -2 etc)
-maximum_address_duplicates = 10
+maximum_address_duplicates = 1000
 
 # Maximum number of days that can be polled
 MAX_DAYS = 90
@@ -146,6 +146,11 @@ EBAY_HUB_CARE_OF_NAMES = {'EISEMA', 'EIS', 'EBAY HUB'}
 # address line 2, and in the reference of eBay Collect and Remit taxes
 NORWEGIAN_VOEC_ADDRESS_LINE = 'VOEC NO:2024926 Code:Paid'
 NORWEGIAN_VOEC_REFERENCE = 'VOEC NO:2024926'
+
+# The eBay address ID of a buyer's registration (billing) Address is
+# 'EBAY_USER_<eBay username>_ADDRESS', with -1, -2... added for later ones
+REGISTRATION_ADDRESS_ID_PREFIX = 'EBAY_USER_'
+REGISTRATION_ADDRESS_ID_SUFFIX = '_ADDRESS'
 
 # Fee type for (non-refundable) fee type
 EBAY_FIXED_FEE = 'FINAL_VALUE_FEE_FIXED_PER_ORDER'
@@ -297,25 +302,27 @@ def sync_orders(num_days: int | None = None, sandbox: bool = False,
                         purchase_site = EBAY_MARKETPLACE_IDS[purchase_site_id]
                 except (KeyError, TypeError) as e:
                     msgprint_log.append(
-                        'WARNING: unable to identify listing/purchase eBay site '
-                        + 'from\n{}\n{}'.format(
-                            order['line_items'], str(e)))
+                        'WARNING: unable to identify listing/purchase eBay '
+                        + f'site from\n{order["line_items"]}\n{e}'
+                    )
 
                 # Create/update Customer
                 cust_details, address_details, final_destination_details = (
                     extract_customer(order, msgprint_log)
                 )
-                db_cust_name, db_address_name, db_final_destination_name = (
-                    create_customer(
-                        cust_details, address_details,
-                        final_destination_details, changes, debug_print
-                    )
+                registration_details = extract_registration_address(order)
+                (
+                    db_cust_name, db_address_name, db_final_destination_name,
+                    db_registration_name
+                ) = create_customer(
+                    cust_details, address_details, final_destination_details,
+                    registration_details, changes, debug_print
                 )
 
                 # Create/update eBay Order
                 order_details, payment_status = extract_order_info(
                     order, db_cust_name, db_address_name,
-                    db_final_destination_name, changes
+                    db_final_destination_name, db_registration_name, changes
                 )
                 create_ebay_order(order_details, payment_status,
                                   changes, debug_print)
@@ -701,19 +708,89 @@ def extract_final_destination(order_id, final_destination, ship_to,
     }
 
 
+def extract_registration_address(order):
+    """Return a dictionary ready to create the billing Address Doctype
+    entry of an order, from the buyer's eBay registration address, or None
+    if the order has none.
+
+    The Address's eBay address ID is 'EBAY_USER_<username>_ADDRESS',
+    numbered by create_customer_address if the buyer's address changes.
+
+    Arguments:
+        order: a single order entry from the eBay Sell Fulfillment API.
+    """
+    buyer = order['buyer']
+    registration = buyer.get('buyer_registration_address') or {}
+    registration_address = registration.get('contact_address')
+    if not registration_address:
+        return None
+
+    country_code = registration_address.get('country_code')
+    db_country = sanitize_country_code(country_code)
+    if not db_country:
+        raise ErpnextEbaySyncError(
+            f"Order {order['order_id']} has a buyer registration address "
+            + f'with an unrecognised country code: {country_code}'
+        )
+
+    postcode = registration_address.get('postal_code')
+    if postcode and db_country == 'United Kingdom':
+        try:
+            postcode = sanitize_postcode(postcode)
+        except ValueError:
+            # Keep the postcode as eBay supplied it
+            pass
+
+    address_line1 = registration_address.get('address_line1')
+    address_line2 = registration_address.get('address_line2')
+    if not address_line1 and address_line2:
+        # If first address line is empty, but the second is not,
+        # bump into the first address line (which must not be empty)
+        address_line1, address_line2 = address_line2, ''
+
+    primary_phone = registration.get('primary_phone') or {}
+
+    return {
+        "doctype": "Address",
+        "ebay_address_id": (
+            REGISTRATION_ADDRESS_ID_PREFIX + buyer['username']
+            + REGISTRATION_ADDRESS_ID_SUFFIX
+        ),
+        "address_title": (
+            tidy_name(registration.get('full_name')) or buyer['username']
+        ),
+        "address_type": "Billing",
+        "address_line1": address_line1 or '-',
+        "address_line2": address_line2,
+        "city": registration_address.get('city') or '-',
+        "county": registration_address.get('county'),
+        "state": registration_address.get('state_or_province'),
+        "pincode": postcode,
+        "country": db_country,
+        "phone": primary_phone.get('phone_number'),
+        "email_id": registration.get('email')
+    }
+
+
 def create_customer(customer_dict, address_dict, final_destination_dict=None,
-                    changes=None, print_func=None):
+                    registration_dict=None, changes=None, print_func=None):
     """Process an order and add the customer; add customer addresses.
     Does not duplicate entries where possible.
+
+    The registration (billing), final destination and shipping Addresses
+    are added in that order.
 
     customer_dict - A dictionary ready to create a Customer doctype.
     address_dict - A dictionary ready to create the shipping Address doctype.
     final_destination_dict - A dictionary ready to create the final
         destination Address doctype, or None.
+    registration_dict - A dictionary ready to create the registration
+        (billing) Address doctype, or None.
     changes - A sync log list to append to.
 
-    Returns the db name of the customer, the shipping address and the
-    final destination address (None if there is none).
+    Returns the db name of the customer, the shipping address, the final
+    destination address and the registration address (each None if there
+    is none).
     """
 
     if changes is None:
@@ -761,9 +838,21 @@ def create_customer(customer_dict, address_dict, final_destination_dict=None,
                         "address": None,
                         "ebay_order": None})
 
-    db_address_name, address_changed = create_customer_address(
-        address_dict, db_cust_name, changes
-    )
+    if registration_dict:
+        db_registration_name, registration_changed = (
+            create_customer_address(
+                registration_dict, db_cust_name, changes,
+                registration_address=True
+            )
+        )
+        primary_changed = set_registration_address_primary(
+            db_registration_name, db_cust_name
+        )
+        if registration_changed or primary_changed:
+            updated_db = True
+    else:
+        db_registration_name = None
+
     if final_destination_dict:
         db_final_destination_name, final_destination_changed = (
             create_customer_address(
@@ -773,6 +862,10 @@ def create_customer(customer_dict, address_dict, final_destination_dict=None,
     else:
         db_final_destination_name = None
         final_destination_changed = False
+
+    db_address_name, address_changed = create_customer_address(
+        address_dict, db_cust_name, changes
+    )
 
     if address_changed or final_destination_changed:
         # Update the customer territory, if required, from the country the
@@ -792,63 +885,85 @@ def create_customer(customer_dict, address_dict, final_destination_dict=None,
     if updated_db:
         frappe.db.commit()
 
-    return db_cust_name, db_address_name, db_final_destination_name
+    return (
+        db_cust_name, db_address_name, db_final_destination_name,
+        db_registration_name
+    )
 
 
-def create_customer_address(address_dict, db_cust_name, changes):
+def create_customer_address(address_dict, db_cust_name, changes,
+                            registration_address=False):
     """Find or add an Address for a Customer, linked to the Customer.
     Does not duplicate entries where possible.
+
+    An Address is found by its eBay address ID, or else is one of the
+    Customer's own Addresses with the same title, address lines, city,
+    postcode, country, phone and email.
+
+    A buyer's registration address can change over time, so its eBay
+    address ID ('EBAY_USER_<username>_ADDRESS') is shared by all their
+    registration Addresses: such an Address is not found by its eBay
+    address ID, an identical registration Address is preferred, and a new
+    one takes the first free eBay address ID of
+    'EBAY_USER_<username>_ADDRESS', then with -1, -2... added.
 
     Arguments:
         address_dict: a dictionary ready to create an Address doctype.
         db_cust_name: the Customer's name.
         changes: a sync log list to append to.
+        registration_address: whether this is a registration Address.
 
-    Returns the Address's name, and whether the Address was added or
-    linked to the Customer.
+    Returns the Address's name, and False if it was found by its eBay
+    address ID, or True if it was found by its details or added.
     """
+    ebay_address_id = address_dict['ebay_address_id']
 
-    # Get name of existing address, if one exists
-    address_fields = db_get_ebay_doc(
-        "Address", address_dict['ebay_address_id'], fields=["name"],
-        log=changes, none_ok=True)
-    if address_fields:
-        return address_fields.get('name'), False
+    if not registration_address:
+        # Get name of existing address, if one exists
+        address_fields = db_get_ebay_doc(
+            "Address", ebay_address_id, fields=["name"],
+            log=changes, none_ok=True)
+        if address_fields:
+            return address_fields.get('name'), False
 
-    # Test if there is already an identical address without the AddressID
-    keys = ('address_title', 'address_line1', 'address_line2',
-            'city', 'pincode')
-    filters = {}
-    for key in keys:
-        filters[key] = address_dict[key] or ''
+    # Test if the Customer already has an identical address (which may
+    # have another eBay address ID, or none)
+    keys = ('address_title', 'address_line1', 'address_line2', 'city',
+            'pincode', 'country', 'phone', 'email_id')
+    filters = [
+        ['Address', key, '=', address_dict.get(key) or '']
+        for key in keys
+    ] + [
+        ['Dynamic Link', 'link_doctype', '=', 'Customer'],
+        ['Dynamic Link', 'link_name', '=', db_cust_name]
+    ]
+    matches = frappe.get_all(
+        'Address', filters=filters, fields=['name', 'ebay_address_id'],
+        order_by='`tabAddress`.creation'
+    )
 
-    address_queries = frappe.db.get_all(
-        "Address",
-        fields=["name"],
-        filters=filters)
+    if registration_address:
+        # Prefer an identical registration Address if one exists
+        for match in matches:
+            match_id = match.ebay_address_id or ''
+            if match_id.startswith(REGISTRATION_ADDRESS_ID_PREFIX):
+                return match.name, True
 
-    if len(address_queries) >= 1:
-        # We have found a matching address; add eBay AddressID
-        db_address_name = address_queries[0].name
-        address_doc = frappe.get_doc("Address", db_address_name)
-        for link in address_doc.links:
-            if (link.link_doctype == 'Customer'
-                    and link.link_name == db_cust_name):
-                # A dynamic link to the customer exists
-                break
-        else:
-            # There was no link; add one
-            link_doc = address_doc.append('links')
-            link_doc.link_doctype = 'Customer'
-            link_doc.link_name = db_cust_name
-        try:
-            address_doc.save()
-        except Exception as e:
-            raise ErpnextEbaySyncError(
-                f'Failed to update existing address:\n'
-                + f'{address_doc.as_dict()}'
-            ) from e
-        return db_address_name, True
+    if matches:
+        return matches[0].name, True
+
+    if registration_address:
+        # Use the first free eBay address ID of base, base-1, base-2...
+        new_address_id = ebay_address_id
+        suffix = 0
+        while frappe.db.exists('Address', {'ebay_address_id': new_address_id}):
+            suffix += 1
+            if suffix > maximum_address_duplicates:
+                raise ErpnextEbaySyncError(
+                    f'Too many eBay address IDs in use for {ebay_address_id}!'
+                )
+            new_address_id = f'{ebay_address_id}-{suffix}'
+        address_dict['ebay_address_id'] = new_address_id
 
     # Add address, with link
     address_dict['links'] = [{
@@ -882,14 +997,56 @@ def create_customer_address(address_dict, db_cust_name, changes):
     return address_doc.name, True
 
 
+def set_registration_address_primary(address_name, db_cust_name):
+    """Make a Customer's current eBay registration address their primary
+    Address, unless they have a primary Address that did not come from
+    eBay (one without an eBay address ID). Frappe then clears the primary
+    flag on the Customer's other Addresses.
+
+    Arguments:
+        address_name: the registration Address.
+        db_cust_name: the Customer's name.
+
+    Returns whether the Address was made primary.
+    """
+    primary_addresses = frappe.get_all(
+        'Address',
+        filters=[
+            ['Address', 'is_primary_address', '=', 1],
+            ['Dynamic Link', 'link_doctype', '=', 'Customer'],
+            ['Dynamic Link', 'link_name', '=', db_cust_name]
+        ],
+        fields=['name', 'ebay_address_id']
+    )
+    if any(not x.ebay_address_id for x in primary_addresses):
+        # A primary Address not from eBay takes precedence
+        return False
+    if any(x.name == address_name for x in primary_addresses):
+        # Already primary
+        return False
+
+    address_doc = frappe.get_doc('Address', address_name)
+    address_doc.is_primary_address = True
+    try:
+        address_doc.save()
+    except Exception as e:
+        raise ErpnextEbaySyncError(
+            f'Failed to make address {address_name} primary'
+        ) from e
+    return True
+
+
 def extract_order_info(order, db_cust_name, db_address_name,
-                       db_final_destination_name=None, changes=None):
+                       db_final_destination_name=None,
+                       db_registration_name=None, changes=None):
     """Process an order, and extract limited transaction information.
     order - a single order entry from the eBay Fulfillment API.
     db_cust_name - Customer document name
     db_address_name - Address document name
     db_final_destination_name - final destination Address document name,
         or None if the order has no final destination
+    db_registration_name - registration (billing) Address document name,
+        or None if the buyer has no registration address
     changes - A sync log list to append to.
     Returns dictionary for eBay order entries, and the order payment status."""
 
@@ -910,7 +1067,8 @@ def extract_order_info(order, db_cust_name, db_address_name,
                   "customer": db_cust_name,
                   "customer_name": customer_name,
                   "address": db_address_name,
-                  "final_destination_address": db_final_destination_name}
+                  "final_destination_address": db_final_destination_name,
+                  "registration_address": db_registration_name}
 
     payment_status = order['order_payment_status']
 
@@ -994,10 +1152,11 @@ def create_sales_invoice(order_dict, order, listing_site, purchase_site,
     paid or already has a Sales Invoice.
 
     order_dict - the eBay Order dictionary from extract_order_info, which
-        names the Customer, the shipping Address and, if the order is
-        shipped to an eBay hub, the final destination Address; the order's
-        country (for taxes, income accounts and territory) is then that of
-        the final destination.
+        names the Customer, the registration (billing) Address if the buyer
+        has one, the shipping Address and, if the order is shipped to an
+        eBay hub, the final destination Address; the order's country (for
+        taxes, income accounts and territory) is then that of the final
+        destination.
     order - a single order entry from the eBay Fulfillment API.
     listing_site - the eBay site the order's items were listed on.
     purchase_site - the eBay site the order's items were bought on.
@@ -1018,6 +1177,7 @@ def create_sales_invoice(order_dict, order, listing_site, purchase_site,
     db_cust_name = order_dict['customer']
     db_address_name = order_dict['address']
     db_final_destination_name = order_dict['final_destination_address']
+    db_registration_name = order_dict['registration_address']
 
     # Get from existing linked sales invoice
     sinv_fields = db_get_ebay_doc(
@@ -1562,6 +1722,7 @@ def create_sales_invoice(order_dict, order, listing_site, purchase_site,
         "title": title,
         "customer": db_cust_name,
         "territory": territory,
+        "customer_address": db_registration_name,
         "shipping_address_name": db_address_name,
         "final_destination_address_name": db_final_destination_name,
         "ebay_order_id": ebay_order_id,
